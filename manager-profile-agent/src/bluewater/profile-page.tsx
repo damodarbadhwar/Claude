@@ -3,6 +3,7 @@
 import { library, ThemeProvider, type Theme } from "@openuidev/intelligent-ui-library";
 import { Renderer } from "@openuidev/react-lang";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import Ask from "./ask";
 import styles from "./profile-page.module.css";
 import { HERO, SECTIONS, STATS } from "./sections";
 
@@ -47,11 +48,14 @@ const NOT_CONNECTED: Record<string, string> = {
   "write-review": "Prototype: writing a review isn't connected yet.",
 };
 
-const NAV = SECTIONS.filter((s) => s.nav);
+const NAV = [{ id: "ask", nav: "Ask a question" }, ...SECTIONS.filter((s) => s.nav)];
 
 export default function ProfilePage({ assets }: { assets: string }) {
   const [notice, setNotice] = useState("");
-  const [active, setActive] = useState("overview");
+  const [active, setActive] = useState("ask");
+  const contactFields = useRef<Record<string, unknown>>({});
+  const suggested = useRef("");
+  const [contactStart, setContactStart] = useState<Record<string, unknown>>();
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const notify = (text: string) => {
@@ -67,12 +71,27 @@ export default function ProfilePage({ assets }: { assets: string }) {
       const passed = NAV.filter(
         (s) => (document.getElementById(s.id)?.getBoundingClientRect().top ?? Infinity) <= 140,
       );
-      setActive(passed.at(-1)?.id ?? "overview");
+      setActive(passed.at(-1)?.id ?? "ask");
     };
     update();
     window.addEventListener("scroll", update, { passive: true });
     return () => window.removeEventListener("scroll", update);
   }, []);
+
+  const goTo = (id: string) => document.getElementById(id)?.scrollIntoView();
+
+  // Fills in the contact form's message, unless the owner has already written their own.
+  const suggestMessage = (message: string) => {
+    const current = String(contactFields.current.$message ?? "");
+    if (current && current !== suggested.current) {
+      notify("You've already written a message, so we left it as it is.");
+    } else {
+      suggested.current = message;
+      contactFields.current = { ...contactFields.current, $message: message };
+      setContactStart(contactFields.current);
+    }
+    goTo("contact");
+  };
 
   const onAction = async (event: {
     type: string;
@@ -85,7 +104,7 @@ export default function ProfilePage({ assets }: { assets: string }) {
     }
     const name = event.humanFriendlyMessage ?? "";
     if (name === "contact") {
-      document.getElementById("contact")?.scrollIntoView();
+      goTo("contact");
     } else if (name === "share") {
       try {
         await navigator.clipboard.writeText(window.location.href);
@@ -148,9 +167,22 @@ export default function ProfilePage({ assets }: { assets: string }) {
             </div>
           </nav>
           <div className={styles.wrap}>
+            <section id="ask" className={styles.section}>
+              <Ask onUseMessage={suggestMessage} onGoTo={goTo} />
+            </section>
             {SECTIONS.map((s) => (
               <section key={s.id} id={s.id} className={styles.section}>
-                <Program source={s.program} assets={assets} onAction={onAction} />
+                <Program
+                  source={s.program}
+                  assets={assets}
+                  onAction={onAction}
+                  {...(s.id === "contact" && {
+                    initialState: contactStart,
+                    onStateUpdate: (state: Record<string, unknown>) => {
+                      contactFields.current = state;
+                    },
+                  })}
+                />
               </section>
             ))}
           </div>
@@ -196,12 +228,14 @@ const FOOTER: [string, string[]][] = [
 function Program({
   source,
   assets,
-  onAction,
+  ...props
 }: {
   source: string;
   assets: string;
-  onAction: React.ComponentProps<typeof Renderer>["onAction"];
-}) {
+} & Pick<
+  React.ComponentProps<typeof Renderer>,
+  "onAction" | "onStateUpdate" | "initialState"
+>) {
   // The library's Image waits for a load event, which a server-rendered image can fire before React
   // attaches the handler. Remounting once after hydration makes it fire again.
   const hydrated = useSyncExternalStore(
@@ -215,7 +249,7 @@ function Program({
       key={hydrated ? "client" : "server"}
       response={response}
       library={library}
-      onAction={onAction}
+      {...props}
       onError={(errors) => {
         if (errors.length) console.error("[openui]", JSON.stringify(errors));
       }}

@@ -1,0 +1,109 @@
+.ask {
+  max-width: 820px;
+}
+
+/* The library sets a variable-font weight that would override font-weight here. */
+.ask :is(h2, button) {
+  font-variation-settings: normal;
+}
+
+.ask h2 {
+  font-size: 25px;
+  font-weight: 640;
+  line-height: 1.2;
+  letter-spacing: -0.8px;
+}
+
+.ask form {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.ask input {
+  flex: 1;
+  min-width: 0;
+  height: 52px;
+  padding: 0 16px;
+  border: 1px solid #757575;
+  border-radius: 12px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+}
+
+.ask input::placeholder {
+  color: #616161;
+}
+
+.ask form button {
+  padding: 0 24px;
+  border-radius: 12px;
+  background: var(--blue);
+  color: #fff;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.ask form button:hover {
+  background: var(--navy);
+}
+
+.suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.suggestions button {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid #0000001f;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.suggestions button:hover {
+  background: #f5f5f5;
+}
+
+.suggestions button[aria-pressed="true"] {
+  border-color: var(--navy);
+  color: var(--navy);
+  font-weight: 600;
+}
+
+.ask :is(input, form button, .suggestions button):focus-visible {
+  outline: 2px solid var(--navy);
+  outline-offset: 2px;
+}
+
+.answer {
+  margin-top: 24px;
+  scroll-margin-top: 80px;
+  padding: 24px;
+  border: 1px solid #0000001f;
+  border-radius: 16px;
+}
+
+.question {
+  margin-bottom: 12px;
+  color: #424242;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.note {
+  margin-top: 16px;
+  color: #424242;
+  font-size: 13px;
+}
+
+@media (max-width: 640px) {
+  .answer {
+    padding: 20px 16px;
+  }
+}
