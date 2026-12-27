@@ -58,7 +58,7 @@ void main(){
       float top=-1.2*sqrt(arch),line=mix(top,.72*arch,blink);
       if(e.y>top-.1&&e.y<line+.25){
         float f=clamp((e.y-top)/max(line-top,.01),0.,1.);
-        vec3 lid=tex(ec+ux*e.x*.27*D+uy*(top-mix(.78,.5,f))*.115*D)*(1.-.08*f);
+        vec3 lid=tex(ec+ux*e.x*.2*D+uy*(2.05+.3*f)*.115*D)*(.93+.04*f);
         float cover=smoothstep(top-.1,top+.12,e.y)*(1.-smoothstep(line-.06,line+.06,e.y));
         c=mix(c,lid,cover*smoothstep(0.,.18,arch));
         float lash=(1.-smoothstep(.06,.2,abs(e.y-line)))*smoothstep(.0,.3,arch)*smoothstep(.0,.25,blink);
