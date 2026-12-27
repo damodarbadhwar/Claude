@@ -47,6 +47,7 @@ async function drop(id) { delete docs[id]; ls.set('docs', docs); if (col) try { 
 const plan = () => set.roast ? { ...set, mood: 'Roast', judge: 'Critical', style: 'Interrupts', len: 5 } : set;
 const manner = o => o.mood === 'Roast' ? `${agent(o).name}, roast mode` :  o.mood ? `${agent(o).name}, ${o.mood === 'Pressure' ? 'high pressure' : o.mood.toLowerCase()} and ${(o.judge || 'relaxed').toLowerCase()}` : `${agent(o).name}, ${String(o.tone || 'neutral').toLowerCase()}`;
 const caseOf = id => docs[id] || { title: '', notes: '', deck: '' };
+const caseText = c => [c.notes, c.page && `From the case study page ${c.url}\n${c.page}`, c.deck && `From the slides\n${c.deck}`].filter(Boolean).join('\n\n');
 const caseName = id => caseOf(id).title || (id === 'c1' ? 'Case study 1' : 'Case study 2');
 const sessions = () => Object.entries(docs).filter(([, d]) => d.kind === 'session' && d.report).map(([id, d]) => ({ id, ...d })).sort((a, b) => a.at - b.at);
 
@@ -64,7 +65,7 @@ const DONE = /\b(that(?:['’]s| is) (?:it|the end|all|everything|my (?:case stu
 const ASKED = t => { const last = t.trim().split(/(?<=[.!?])\s+/).slice(-2).join(' '); return words(t) < 8 && /\b(hi|hello|hey|hear me|there|good (?:morning|afternoon|evening))\b/i.test(t) || new RegExp(`\\b${A.name}\\b`, 'i').test(last) || /\b(can|could|do|did|are|is|would|should|shall|may|what|how|why|which|where|when|does|have)\b[^.!?]*\b(you|your|i|we start|that make sense|that clear)\b[^.!]*\??$/i.test(last) && (/\?\s*$/.test(last) || !/[.!]\s*$/.test(last)); };
 /* hands-free turns: she answers when you pause, and notices when you ask her something */
 function listenTurns() {
-  if (!meetOn || view !== 'call' || !S || !mic.on || mic.talking || thinking || checking || mic.turning) return;
+  if (!free() || view !== 'call' || !S || !mic.on || mic.talking || thinking || checking || mic.turning) return;
   const gap = performance.now() - mic.last, said = (mic.buf + ' ' + mic.part).trim(), n = words(said); if (!n) return;
   const act = async f => { mic.turning = true; try { await f(); } finally { mic.turning = false; } };
   if (S.phase !== 'present') { if (gap > moodOf(S).gap) act(toggleMic); return; }
@@ -77,7 +78,7 @@ async function chime(text) { await mic.stop(); const { text: said, ms } = mic.ta
 async function weigh(said, n) {
   const me = S; checking = true; mic.weighed = n; status('thinking');
   try {
-    const r = await ask(Prompts.floor(S, script(S.turns), said), { modelTier: 'quick' }, true);
+    const r = await ask(Prompts.floor(S, script(S.turns), said), {}, true);
     if (S !== me || view !== 'call' || !mic.on) return;
     if (mic.talking || words((mic.buf + ' ' + mic.part).trim()) !== n) { mic.weighed = 0; return; } /* they carried on, so listen */
     if (r?.do === 'questions') { mic.turning = true; await donePresenting(); }
@@ -86,17 +87,19 @@ async function weigh(said, n) {
 }
 /* a quick human noise while she thinks, so you know she heard you */
 const MURMUR = { Calm: ['Okay.', 'Right, okay.', 'Got it.'], Joyful: ['Oh, nice.', 'Ooh, okay.'], Impatient: ['Okay.', 'Right.'], Rude: ['Hmm.', 'Right.'], Pressure: ['Okay.', 'Hold on.'], Roast: ['Oh boy.', 'Wow. Okay.'] };
-const floor = () => { paint(); if (meetOn && view === 'call' && S && !thinking && !mic.on) mic.start(); };
+const floor = () => { paint(); if (free() && !held && view === 'call' && S && !thinking && !mic.on) mic.start(); };
+let held = false; /* they muted themselves on purpose */
+function beat() { if (!pulse) { pulse = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),300)']))); pulse.onmessage = listenTurns; } }
 async function shareFace() { const p = await fget(picKey()), blob = p?.blob || await (await fetch(A.src)).blob();
   const image = await new Promise(ok => { const f = new FileReader(); f.onload = () => ok(f.result.split(',')[1]); f.readAsDataURL(blob); }); await post('/api/meet/scene', { image, pts: p?.pts || A.pts, mood: moodOf(plan()).face }); }
-function leaveMeet() { if (!meetOn) return; meetOn = false; closeEar(); pulse?.terminate(); pulse = null; }
+function leaveMeet() { meetOn = false; closeEar(); pulse?.terminate(); pulse = null; }
 async function meetSetup() {
   const code = v => v.trim().match(/(?:meet\.google\.com\/)?([a-z]{3}-?[a-z]{4}-?[a-z]{3})(?:[/?#]|$)/i)?.[1].toLowerCase().replace(/-/g, '').replace(/^(...)(....)(...)$/, '$1-$2-$3');
   dlg.oncancel = null; let live = true; dlg.innerHTML = `<div class="form"><h2>Bring ${A.name} into Google Meet</h2><div id="ms"></div><div class="row between"><button class="link" id="mx">Cancel</button><button class="btn" id="mn"></button></div></div>`; dlg.showModal();
   $('#mx').onclick = () => dlg.close(); dlg.addEventListener('close', () => live = false, { once: true });
   const box = $('#ms'), btn = $('#mn'), has = await ext({ ping: 1 }); if (!live) return;
-  if (!has || !has.incognito) {
-    box.innerHTML = has ? `<p>Almost there. ${A.name} joins as a guest from an Incognito window, so allow the extension there.</p><ol class="howto"><li>Open <b>chrome://extensions</b> and choose Details on “Interview coach for Google Meet”.</li><li>Turn on <b>Allow in Incognito</b>.</li></ol>`
+  if (!has || !has.incognito || has.v !== '1.2') {
+    box.innerHTML = has?.incognito ? `<p>The extension needs a refresh to match this version of the coach.</p><ol class="howto"><li>Open <b>chrome://extensions</b>.</li><li>Press the round <b>reload</b> arrow on the Interview coach card.</li><li>Close ${A.her} old Meet window, then refresh this page.</li></ol>` : has ? `<p>Almost there. ${A.name} joins as a guest from an Incognito window, so allow the extension there.</p><ol class="howto"><li>Open <b>chrome://extensions</b> and choose Details on “Interview coach for Google Meet”.</li><li>Turn on <b>Allow in Incognito</b>.</li></ol>`
       : `<p>Add the extension to Chrome. You only do this once.</p><ol class="howto"><li>Open <b>chrome://extensions</b> and turn on <b>Developer mode</b>, top right.</li><li>Choose <b>Load unpacked</b> and pick the <b>interview-coach</b> folder.</li><li>Choose Details on “Interview coach for Google Meet” and turn on <b>Allow in Incognito</b>.</li></ol>`;
     btn.textContent = 'Check again'; btn.onclick = () => { live = false; dlg.close(); meetSetup(); }; return;
   }
@@ -110,7 +113,7 @@ async function meetSetup() {
     const o = await ext({ open: `https://meet.google.com/${c}?nora=1` }); btn.disabled = false; if (!o?.ok) { $('#me').textContent = `${A.Her} window didn’t open. Check the extension is on, then try again.`; return; }
     box.innerHTML = `<ol class="howto"><li>In ${A.her} window, type the name <b>${A.name} (AI)</b> and choose <b>Ask to join</b>.</li><li>In your own Meet window, <b>admit</b> ${A.them}.</li><li>That’s it. ${A.She} says hello a moment after ${A.she} joins. Just talk in your Meet.</li></ol><p class="soft sm">Leave ${A.her} window and this tab open. Present your slides in Meet as usual. Ask ${A.them} anything along the way, and say “I’m done” when you want ${A.her} questions.</p><p id="mw" role="status" style="margin-top:12px"></p>`;
     btn.textContent = `${A.She}’s in, start now`; let going = false;
-    const go = () => { if (going) return; going = true; meetOn = true; dlg.close(); pulse = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),300)']))); pulse.onmessage = listenTurns; start(); };
+    const go = () => { if (going) return; going = true; meetOn = true; dlg.close(); start(); };
     const ready = () => { const s = nat.ears?.state; if (['getting', 'loading'].includes(s)) { $('#mw').textContent = s === 'loading' ? 'Warming up the listening model…' : `Getting the listening model, ${nat.ears.pct}%. ${A.She}’ll start once it’s here. This happens once.`; return false; } return true; };
     (async () => { let seen = 0; while (live && !going) { await new Promise(r => setTimeout(r, 1000)); try { const s = await (await fetch('/api/meet/status')).json(); if (!live || going) return; seen = s.inCall ? seen + 1 : 0; if (ready()) { if (seen >= 2) go(); else $('#mw').textContent = s.here ? `Waiting for ${A.them} to be let in…` : `Connecting to ${A.her} window…`; } } catch {} } })();
     btn.onclick = async () => { if (!ready()) return; try { if (!(await (await fetch('/api/meet/status')).json()).here) throw 0; } catch { $('#mw').textContent = `${A.Her} window isn’t connected yet. Give it a few seconds, or reload it.`; return; }
@@ -207,7 +210,9 @@ function fillVoices() { if (nat.state === 'ready' && !tts && $('#voice')) { $('#
 if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => fillVoices();
 
 /* ---------- hearing for Google Meet: mic audio goes to the speech model in server.mjs, and works while this tab is in the background ---------- */
-let ear16 = null; const localEar = () => meetOn && nat.ears?.state === 'ready';
+let ear16 = null; const localEar = () => !window.claude && nat.ears?.state === 'ready';
+const free = () => meetOn || localEar(); /* hands-free: no need to mute and unmute for each answer */
+const tellTerm = t => { if (!window.claude) fetch('/api/note', { method: 'POST', body: t }).catch(() => {}); };
 async function openEar() {
   if (ear16?.stream.active) return; const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   const c = new AudioContext({ sampleRate: 16000 }), code = `registerProcessor('tap', class extends AudioWorkletProcessor { constructor() { super(); this.b = new Int16Array(3200); this.n = 0; } process(i) { const x = i[0][0]; if (x) for (const v of x) { this.b[this.n++] = Math.max(-1, Math.min(1, v)) * 32767; if (this.n === 3200) { this.port.postMessage(this.b.slice()); this.n = 0; } } return true; } });`;
@@ -292,8 +297,8 @@ function practice() {
     <div><h1>Present your work to ${A.name}</h1><p class="soft" style="margin-top:10px;max-width:56ch">${A.She}’s the hiring manager while you talk. When it ends ${A.she} turns coach: your score, what to fix, and how you compare with last time.</p></div>
     <div class="row"><button class="btn alt sml" id="portrait">Change ${A.her} photo</button>${last ? `<a class="link sm" style="padding:10px 0" href="#${last.id}">Last score ${last.report.overall}, ${day(last.at)}</a>` : ''}</div></div>
   <form class="card setup">
-    <fieldset><legend>What are you presenting?</legend>${['c1', 'c2'].map(id => { const c = caseOf(id), n = words((c.notes || '') + ' ' + (c.deck || ''));
-      return `<div class="case"><label><input type="radio" name="slot" value="${id}" ${set.slot === id ? 'checked' : ''}><b>${esc(caseName(id))}</b><span class="soft sm">${n ? `${c.pages ? c.pages + ' slides, ' : ''}${A.name} has read ${n.toLocaleString()} words` : 'Nothing added yet'}</span></label><button type="button" data-edit="${id}" aria-label="${n ? 'Edit' : 'Add'} ${esc(caseName(id))}">${n ? 'Edit' : 'Add'}</button></div>`; }).join('')}</fieldset>
+    <fieldset><legend>What are you presenting?</legend>${['c1', 'c2'].map(id => { const c = caseOf(id), n = words(caseText(c));
+      return `<div class="case"><label><input type="radio" name="slot" value="${id}" ${set.slot === id ? 'checked' : ''}><b>${esc(caseName(id))}</b><span class="soft sm">${n ? `${c.pages ? c.pages + ' slides, ' : ''}${c.page ? 'web page, ' : ''}${A.name} has read ${n.toLocaleString()} words` : 'Nothing added yet'}</span></label><button type="button" data-edit="${id}" aria-label="${n ? 'Edit' : 'Add'} ${esc(caseName(id))}">${n ? 'Edit' : 'Add'}</button></div>`; }).join('')}</fieldset>
     ${set.roast ? '' : `<fieldset><legend>When does ${A.she} ask questions?</legend>${opts('style', [['After I finish', 'After I finish'], ['Interrupts', `${A.She} interrupts`]])}</fieldset>
 `}
     <div class="pair"><fieldset><legend>Interviewer from</legend>${opts('nat', [['India', 'India'], ['US', 'US']])}</fieldset>
@@ -306,7 +311,7 @@ function practice() {
     <label class="roast"><input type="checkbox" id="roast" role="switch" ${set.roast ? 'checked' : ''}><span><b>Roast mode</b><small>${set.roast ? `Five minutes, no mercy, and ${A.she} won’t let you finish. Say “mercy” to make it stop. It won’t count towards your progress.` : 'No mercy, no chance to defend yourself. Just for fun.'}</small></span><i aria-hidden="true"></i></label>
     <div><label class="lab" for="role">Role you’re going for</label><input type="text" id="role" value="${esc(set.role)}" maxlength="140"></div>
     <details ${set.jd ? 'open' : ''}><summary>Add the job description</summary><label class="lab sm" for="jd">Paste it here and ${A.she}’ll interview against it</label><textarea id="jd">${esc(set.jd)}</textarea></details>
-    <button class="btn" id="start" type="submit">${set.roast ? 'Roast me' : 'Start interview'}</button>${window.claude ? '' : '<button class="btn alt" id="meet-b" type="button">Use Google Meet</button>'}
+    <button class="btn" id="start" type="submit">${set.roast ? 'Roast me' : 'Start interview'}</button>${window.claude || !/[?&]meet\b/.test(location.search) ? '' : '<button class="btn alt" id="meet-b" type="button">Use Google Meet</button>'}
   </form></div>`;
   seat('#seat', 'preview'); stopSpeak(); status('idle'); voiceRow();
   $$('.setup input[type=radio]').forEach(i => i.onchange = () => { set[i.name] = i.name === 'len' ? +i.value : i.value; saveSet(); if (['nat', 'gender', 'mood', 'judge'].includes(i.name)) { const y = scrollY; practice(); scrollTo(0, y); $(`.setup input[name=${i.name}]:checked`).focus({ preventScroll: true }); } });
@@ -338,12 +343,30 @@ function editCase(id) {
   const c = { ...caseOf(id) }; let ctl, file = null, busy = false;
   dlg.innerHTML = `<form class="form" method="dialog"><h2>${esc(caseName(id))}</h2>
     <div><label class="lab" for="ct">Title</label><input type="text" id="ct" maxlength="120" value="${esc(c.title)}" placeholder="Checkout redesign for hosts"></div>
+    ${window.claude ? '' : `<div><label class="lab" for="cu">Case study link</label><div class="row" style="flex-wrap:nowrap"><input type="text" inputmode="url" id="cu" autocomplete="off" maxlength="2000" value="${esc(c.url)}" placeholder="yourportfolio.com/checkout-redesign"><button type="button" class="btn alt sml" style="white-space:nowrap;flex:none" id="cr">${c.page ? 'Read again' : 'Read page'}</button></div><p class="soft sm hint" id="cus" role="status">${c.page ? `${A.name} has read ${words(c.page).toLocaleString()} words from this page.` : 'It has to be public. For a password-protected page, use a PDF.'}</p></div>`}
     <div><label class="drop"><input type="file" id="cf" accept="application/pdf"><b id="cfn">${c.pages ? `Deck added, ${c.pages} slides. Choose another PDF to replace it` : 'Choose your deck as a PDF'}</b><br><span class="soft sm" id="cfs">You’ll flip through it on the call. Figma: File, Export frames to PDF.</span></label></div>
     <div><label class="lab" for="cn">Notes or script</label><textarea id="cn" placeholder="Problem, your role, key decisions, results, anything the deck doesn’t say">${esc(c.notes)}</textarea></div>
-    <p class="soft sm">The PDF stays in this browser. Claude reads the slides and notes so ${A.name} can ask about them.</p>
+    <p class="soft sm">The PDF stays in this browser. Claude reads the page, slides and notes so ${A.name} can ask about them.</p>
     <div class="row between"><button type="button" class="link" id="cx">Cancel</button><button type="submit" class="btn" id="cs">Save</button></div></form>`;
   dlg.showModal();
   const say = t => { const e = $('#cfs', dlg); if (e) e.textContent = t; };
+  const tidy = u => u.trim().replace(/^https?:\/\//i, '').replace(/\/$/, '');
+  const readLink = async () => {
+    const u = $('#cu').value.trim(), at = t => { const e = $('#cus', dlg); if (e) e.textContent = t; }; if (!u) { at('Paste a link first.'); return false; }
+    busy = true; $('#cs').disabled = $('#cr').disabled = true; ctl = new AbortController(); at('Opening the page…');
+    try {
+      let r; try { r = await fetch('/api/page', { method: 'POST', body: u, signal: ctl.signal }); } catch { throw { code: ctl.signal.aborted ? 'cancelled' : 'offline' }; }
+      const p = await r.json(); if (!r.ok) throw p; if (words(p.text) < 60) throw { code: 'thin' };
+      let seen = ''; await sampleP; const step = Math.min(imgLimit, 6);
+      if (sample && step) for (let a = 0; a < p.shots.length; a += step) { at(`${A.name} is looking at screens ${a + 1} to ${Math.min(p.shots.length, a + step)} of ${p.shots.length}…`);
+        const images = p.shots.slice(a, a + step).map(b => new Blob([Uint8Array.from(atob(b), x => x.charCodeAt(0))], { type: 'image/jpeg' }));
+        try { seen += (await sample(Prompts.page(a + 1, a + images.length, p.title), { images, signal: ctl.signal })).text + '\n'; } catch (e) { if (e.code === 'cancelled') throw e; toast(errText(e) + ` ${A.She} only has the text of the page for now.`); break; } }
+      c.url = p.url; c.page = `${p.text}${seen ? '\n\nWhat the pictures on the page show:\n' + seen : ''}`.slice(0, 45000); if (!$('#ct').value) $('#ct').value = p.title.slice(0, 120); $('#cu').value = p.url;
+      at(`Done. ${A.name} has read ${words(p.text).toLocaleString()} words${seen ? ` and looked at ${p.shots.length} screens` : ''}.`); return true;
+    } catch (e) { if (e.code !== 'cancelled') at({ bad_url: 'That doesn’t look like a public web link.', thin: 'There’s almost no text on that page. It may need a password, so try a PDF.', no_chrome: 'Reading links needs Google Chrome installed on this computer.', page_missing: 'There’s no page at that link. Check it and try again.', page_blocked: 'That site blocks automatic readers. Use a PDF, or paste the text into notes.', page_slow: 'That page took too long to load. Try again, or use a PDF.', offline: 'Couldn’t reach the coach. Restart it in Terminal.' }[e.code] || 'That page wouldn’t open. Check the link, or use a PDF.'); return false; }
+    finally { busy = false; if ($('#cs')) $('#cs').disabled = false; if ($('#cr')) $('#cr').disabled = false; }
+  };
+  if ($('#cr')) { $('#cr').onclick = readLink; $('#cu').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); if (!busy) readLink(); } }; }
   $('#cx').onclick = () => { ctl?.abort(); dlg.close(); };
   $('#cf').onchange = async e => { const f = e.target.files[0]; if (!f) return; busy = true; $('#cs').disabled = true; ctl = new AbortController(); say('Opening the PDF…');
     try { const pdf = await openPdf(f); $('#cfn').textContent = `${f.name}, ${pdf.numPages} slides`; c.deck = await readDeck(pdf, say, ctl.signal); c.pages = pdf.numPages; file = f; say(`Done. ${A.name} has read your slides.`);
@@ -351,8 +374,8 @@ function editCase(id) {
     catch (x) { if (x.code !== 'cancelled') say('That PDF wouldn’t open. Export it again without a password and retry.'); }
     busy = false; if ($('#cs')) $('#cs').disabled = false; };
   dlg.oncancel = () => ctl?.abort();
-  $('form', dlg).onsubmit = async e => { e.preventDefault(); if (busy) return; if (file) await fput('deck-' + id, file);
-    await put(id, { kind: 'case', title: $('#ct').value.trim(), notes: $('#cn').value.slice(0, 40000), deck: (c.deck || '').slice(0, 60000), pages: c.pages || 0 }); set.slot = id; saveSet(); dlg.close(); practice(); };
+  $('form', dlg).onsubmit = async e => { e.preventDefault(); if (busy) return; const u = $('#cu')?.value || ''; if (!u.trim()) { c.url = c.page = ''; } else if (!c.page || tidy(u) !== tidy(c.url || '')) { if (!await readLink()) return; } if (file) await fput('deck-' + id, file);
+    await put(id, { kind: 'case', title: $('#ct').value.trim(), notes: $('#cn').value.slice(0, 40000), deck: (c.deck || '').slice(0, 60000), pages: c.pages || 0, url: c.url || '', page: c.page || '' }); set.slot = id; saveSet(); dlg.close(); practice(); };
 }
 
 /* ---------- portrait ---------- */
@@ -375,14 +398,14 @@ let pdf = null, slideN = 1, clock, tick, cutAt = 0, checking = false, thinking =
 const saveDraft = () => S && ls.set('draft', S);
 function start() {
   const c = caseOf(set.slot), P = plan();
-  S = { at: Date.now(), slot: set.slot, caseTitle: caseName(set.slot), caseText: [c.notes, c.deck].filter(Boolean).join('\n\n'), style: P.style, nat: P.nat, gender: P.gender, mood: P.mood, judge: P.judge, len: P.len, role: set.role, jd: set.jd,
+  S = { at: Date.now(), slot: set.slot, caseTitle: caseName(set.slot), caseText: caseText(c), style: P.style, nat: P.nat, gender: P.gender, mood: P.mood, judge: P.judge, len: P.len, role: set.role, jd: set.jd,
     maxQ: { 5: 6, 10: 4, 20: 7, 30: 10 }[P.len], phase: 'present', q: 0, cuts: 0, used: 0, turns: [] };
   const title = c.title ? `your case study, ${c.title}` : 'your case study';
   S.turns.push({ who: 'nora', phase: 'present', text: `${moodOf(S).hi(A.name)} We’ve got about ${S.len} minutes. Walk me through ${title}. ${roasting() ? 'Try to finish a sentence.' : S.style === 'Interrupts' ? 'I’ll jump in when something catches my ear.' : 'I’ll hold my questions until you’re done.'} Start whenever you’re ready.` });
   call();
 }
 async function call(resumed) {
-  meetAgent(S); view = 'call'; $('#bar').hidden = true; pdf = null; slideN = 1; checking = false;
+  meetAgent(S); view = 'call'; held = false; beat(); tellTerm(meetOn ? 'Interview started in Google Meet' : 'Interview started'); $('#bar').hidden = true; pdf = null; slideN = 1; checking = false;
   const blob = await fget('deck-' + S.slot); if (blob) try { pdf = await openPdf(blob); } catch {}
   app.innerHTML = `<div class="meet ${pdf ? 'sharing' : ''}">
     <header class="top-strip"><ol class="steps">${PH.map(p => `<li data-p="${p[0]}">${p[1]}</li>`).join('')}</ol><div id="acts"></div></header>
@@ -399,7 +422,7 @@ async function call(resumed) {
         <label class="chk"><input type="checkbox" id="mute"> Text only, no voice</label><label class="chk"><input type="checkbox" id="vonly"> Hide ${A.her} video</label></div></footer></div>`;
   seat('#seat', 'tile'); wireCall();
   if (pdf) { $('#s-p').onclick = () => slide(-1); $('#s-x').onclick = () => slide(1); slide(0); }
-  $('.say').onsubmit = e => { e.preventDefault(); const t = $('#ty').value.trim(); if (!t || thinking) return; $('#ty').value = ''; stopSpeak(); S.phase === 'present' ? (roasting() && /\bmercy\b/i.test(t) ? mercy(t, 0) : (addYou(t, 0), paint())) : reply(t, 0); };
+  $('.say').onsubmit = async e => { e.preventDefault(); let t = $('#ty').value.trim(); if (!t || thinking) return; $('#ty').value = ''; stopSpeak(); if (mic.on) { await mic.stop(); t = (mic.take().text + ' ' + t).trim(); } S.phase === 'present' ? (roasting() && /\bmercy\b/i.test(t) ? mercy(t, 0) : (addYou(t, 0), floor())) : reply(t, 0); };
   clearInterval(clock); tick = performance.now(); clock = setInterval(() => { if (!S) return clearInterval(clock); const n = performance.now(); S.used += n - tick; tick = n; const e = $('#time'); if (e) { e.textContent = `${mmss(S.used)} / ${S.len}:00`; } }, 500);
   mic.take(); mic.ui = paint; mic.ended = micEnded; mic.heard = maybeCut;
   if (!mic.can) panel(true);
@@ -417,9 +440,9 @@ function paint() {
   if (mic.on) status('listening'); else if (thinking) status('thinking'); else if (stage.dataset.mode === 'listening') status('idle');
   /* captions: whoever has the floor, then what to do next */
   const who = $('#who'), cap = $('#cap'), tip = t => { who.className = 'tip-line'; who.textContent = t; };
-  if (mic.on) { who.className = ''; who.textContent = 'You'; const said = (mic.buf.trim() + ' ' + mic.part).trim(); cap.textContent = said.slice(-190) || `Go ahead, ${A.she}’s listening.`; if (!present) { const i = document.createElement('small'); i.textContent = meetOn ? `${A.She}’ll answer when you pause.` : 'Mute when you’ve finished answering.'; cap.append(i); } else if (meetOn) { const i = document.createElement('small'); i.textContent = `Ask ${A.them} anything, or say “I’m done” when you want ${A.her} questions.`; cap.append(i); } }
+  if (mic.on) { who.className = ''; who.textContent = 'You'; const said = (mic.buf.trim() + ' ' + mic.part).trim(); cap.textContent = said.slice(-190) || `Go ahead, ${A.she}’s listening.`; if (!present) { const i = document.createElement('small'); i.textContent = free() ? `${A.She}’ll answer when you pause.` : 'Mute when you’ve finished answering.'; cap.append(i); } else if (free()) { const i = document.createElement('small'); i.textContent = `Ask ${A.them} anything, or say “I’m done” when you want ${A.her} questions.`; cap.append(i); } }
   else if (thinking) { who.className = ''; who.textContent = `${A.full}`; cap.innerHTML = `<span class="dots" role="status" aria-label="${A.name} is thinking"><i></i><i></i><i></i></span>`; }
-  else { who.className = ''; who.textContent = `${A.full}`; cap.textContent = nora.text; const i = document.createElement('small'); i.textContent = meetOn ? (S.phase === 'present' && begun ? `Carry on when ${A.she}’s finished.` : `Talk in your Meet when ${A.she}’s finished.`) : !mic.can ? 'Type your answer in the messages panel.' : present ? begun ? 'You’re muted. Unmute to carry on presenting.' : 'Unmute or press Space to start presenting.' : 'Unmute or press Space to answer.'; cap.append(i); }
+  else { who.className = ''; who.textContent = `${A.full}`; cap.textContent = nora.text; const i = document.createElement('small'); i.textContent = held ? 'You’re muted. Unmute to talk.' : free() ? (S.phase === 'present' && begun ? `Carry on when ${A.she}’s finished.` : `${meetOn ? 'Talk in your Meet' : 'Just talk'} when ${A.she}’s finished.`) : !mic.can ? 'Type your answer in the messages panel.' : present ? begun ? 'You’re muted. Unmute to carry on presenting.' : 'Unmute or press Space to start presenting.' : 'Unmute or press Space to answer.'; cap.append(i); }
   const a = $('#acts'), want = thinking?.failed ? 'retry' : present && (begun || mic.buf.trim()) ? 'done' : '';
   if (a.dataset.w !== want) { a.dataset.w = want; a.innerHTML = want === 'done' ? '<button class="btn sml">I’m done presenting</button>' : want === 'retry' ? '<button class="btn sml">Try again</button>' : ''; if (want) $('button', a).onclick = want === 'done' ? donePresenting : () => next(); }
   const log = $('#log'); if (log.childElementCount !== S.turns.length) { log.innerHTML = S.turns.map(t => `<li><b>${t.who === 'nora' ? `${A.full}` : 'You'}</b><p>${esc(t.text)}</p></li>`).join(''); log.scrollTop = log.scrollHeight; }
@@ -445,10 +468,11 @@ function wireCall() {
   $('#vonly').onchange = e => { set.view = e.target.checked ? 'voice' : 'video'; saveSet(); stage.classList.toggle('voice', e.target.checked); };
 }
 const addYou = (text, ms) => { if (text) S.turns.push({ who: 'you', phase: S.phase, text, ms }); saveDraft(); };
-async function toggleMic() {
+async function toggleMic(byHand) {
   if (view === 'report') return coachMic();
   if (view !== 'call' || thinking) return;
-  if (!mic.on) { mic.start(); return; }
+  if (!mic.on) { held = false; mic.start(); return; }
+  if (byHand && free()) held = true;
   await mic.stop(); const { text, ms } = mic.take();
   if (S.phase === 'present') { addYou(text, ms); paint(); } else if (text) reply(text, ms); else { paint(); toast('I didn’t catch that. Unmute and try again.'); }
 }
@@ -532,7 +556,7 @@ async function finish() {
   clearInterval(clock); camOff(); stopSpeak(); thinking = null; meetAgent(S); face.mood = null; view = 'scoring'; $('#bar').hidden = true; const me = S; saveDraft();
   const m = measure(S.turns); mic.ui = () => {}; mic.heard = null;
   app.innerHTML = `<div class="top" style="margin-top:4vh"><div id="seat"></div><div style="display:grid;gap:20px"><h1>${A.name} is writing up your feedback</h1><p class="soft" id="w" role="status">This usually takes a minute or two.</p><div class="load" aria-hidden="true"></div><div class="stats">${statHtml(m)}</div><div class="row" id="wa"></div></div></div>`;
-  seat('#seat', 'mini'); status('thinking', 'Coach');
+  closeEar(); seat('#seat', 'mini'); status('thinking', 'Coach');
   if (meetOn) speak('Give me a minute to write up my notes, then I’ll take you through how it went.').then(() => { if (view === 'scoring') status('thinking', 'Coach'); });
   const past = sessions().slice(-4).map(s => `${day(s.at)}, ${s.caseTitle}: ${s.report.overall}/100. ${RUBRIC.map(r => r[0] + ' ' + (s.report.scores[r[0]]?.score ?? 'n/a')).join(', ')}. Told to work on: ${s.report.improvements.map(i => i.title).join('; ')}. Drill: ${s.report.drill}`).join('\n');
   try {
@@ -567,14 +591,14 @@ function report(id) {
   mic.ended = () => { const t = mic.take(); $('#cq').value = t.text; mic.ui(); }; mic.ui(); $('#cm').onclick = () => coachMic();
   sendCoach = async text => { if (!text || coachBusy) return; stopSpeak(); coachBusy = true; const chat = [...(docs[id].chat || []), { who: 'you', text }]; docs[id] = { ...docs[id], chat }; draw(); status('thinking', 'Coach'); mic.ui();
     const c = caseOf(d.slot);
-    try { const say = (await ask([{ role: 'user', content: Prompts.coach({ nat: d.nat, gender: d.gender, caseTitle: d.caseTitle, caseText: [c.notes, c.deck].filter(Boolean).join('\n') }, r, script(d.turns)) }, ...chat.map(t => ({ role: t.who === 'nora' ? 'assistant' : 'user', content: t.text }))])).replace(/[*_#`]/g, '').trim();
+    try { const say = (await ask([{ role: 'user', content: Prompts.coach({ nat: d.nat, gender: d.gender, caseTitle: d.caseTitle, caseText: caseText(c) }, r, script(d.turns)) }, ...chat.map(t => ({ role: t.who === 'nora' ? 'assistant' : 'user', content: t.text }))])).replace(/[*_#`]/g, '').trim();
       const { _local, ...doc } = docs[id]; await put(id, { ...doc, chat: [...chat, { who: 'nora', text: say }] }); coachBusy = false; if (rid !== id || view !== 'report') return; draw(); mic.ui(); status('idle'); await speak(say); }
     catch (e) { coachBusy = false; docs[id] = { ...docs[id], chat: chat.slice(0, -1) }; if (rid !== id || view !== 'report') return; draw(); $('#cq').value = text; status('idle'); mic.ui(); toast(errText(e)); } };
   $('.say').onsubmit = e => { e.preventDefault(); const t = $('#cq').value.trim(); $('#cq').value = ''; sendCoach(t); };
   if (fresh === id) { fresh = null; h.textContent = 'Stop'; speak(r.spoken).then(() => { if (h.isConnected) h.textContent = `Hear it from ${A.name}`; }); }
 }
 let sendCoach = () => {};
-async function coachMic() { if (coachBusy) return; if (!mic.on) return mic.start(); await mic.stop(); sendCoach(mic.take().text); }
+async function coachMic() { if (coachBusy) return; if (!mic.on) return mic.start(); await mic.stop(); closeEar(); sendCoach(mic.take().text); }
 
 /* ---------- progress ---------- */
 let chartRO;
@@ -602,7 +626,7 @@ addEventListener('pointerdown', e => { if ($('#menu') && !$('#menu').hidden && !
 addEventListener('keydown', e => {
   if (e.key === 'Escape' && $('#menu') && !$('#menu').hidden) { e.preventDefault(); return menu(false); }
   if (view !== 'call' || dlg.open || e.target.closest?.('input,textarea,select,summary') || e.repeat) return;
-  if (e.code === 'Space' && !e.target.closest?.('button:not(#mic)')) { e.preventDefault(); toggleMic(); }
+  if (e.code === 'Space' && !e.target.closest?.('button:not(#mic)')) { e.preventDefault(); toggleMic(true); }
   if (e.key === 'ArrowRight') slide(1); if (e.key === 'ArrowLeft') slide(-1);
 });
 addEventListener('keyup', e => { if (view === 'call' && e.code === 'Space' && e.target.id === 'mic') e.preventDefault(); });

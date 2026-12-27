@@ -15,7 +15,7 @@ chrome.runtime.onMessage.addListener((m, from, reply) => {
 chrome.runtime.onMessageExternal.addListener((m, from, reply) => {
   (async () => {
     const incognito = await chrome.extension.isAllowedIncognitoAccess();
-    if (!m.open) return reply({ ok: true, incognito });
+    if (!m.open) return reply({ ok: true, incognito, v: chrome.runtime.getManifest().version });
     const u = new URL(m.open);
     if (u.origin !== 'https://meet.google.com' || !incognito) return reply({ ok: false, incognito });
     await chrome.windows.create({ url: u.href, incognito: true, width: 1000, height: 760 });

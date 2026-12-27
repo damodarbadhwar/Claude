@@ -6,10 +6,11 @@
   send({ hush: 1 });
   addEventListener('message', e => { if (e.source === window && e.origin === location.origin && e.data?.noraDone) send({ done: e.data.noraDone }); });
   /* in the call: Meet's connection is up and its leave button is there (an icon name, so any language) */
-  let linked = false, told = null, since = 0;
+  let linked = false, told = null, since = 0, shown = 0;
   addEventListener('message', e => { if (e.source === window && e.origin === location.origin && 'noraLinked' in (e.data || {})) linked = e.data.noraLinked; });
   setInterval(async () => {
-    const inCall = linked && [...document.querySelectorAll('i,span')].some(x => x.textContent.trim() === 'call_end');
+    const button = [...document.querySelectorAll('i,span')].some(x => x.textContent.trim() === 'call_end'); shown = button ? shown + 1 : 0;
+    const inCall = button && (linked || shown > 8); /* the button alone is enough after a while */
     if (inCall !== told || Date.now() - since > 5000) { since = Date.now(); if (await send({ state: { inCall } })) told = inCall; }
   }, 1000);
   const go = async () => {

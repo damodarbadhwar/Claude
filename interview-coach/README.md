@@ -15,7 +15,9 @@ It opens http://localhost:4321.
 - Chrome sends microphone audio to Google to turn it into text.
 - `prompts.js` holds how she interviews and the scoring weights.
 
-## Use it with Google Meet
+## Use it with Google Meet (experimental)
+
+Hidden by default because it has many moving parts. Open `http://localhost:4321/?meet` to see the button.
 
 One-time setup in Chrome:
 
@@ -44,3 +46,7 @@ The interviewer says hello by themselves once they are in. Ask them things while
 The first start downloads a natural voice (Kokoro, open source, about 350 MB) and a listening model (Parakeet, about 480 MB) into `voice/`. They then run on this computer: no account, cost or cloud. Until the voice is ready, or if it can't load, the computer's built-in voice is used. The listening model is used in Google Meet mode.
 In Meet, the label on the interviewer's video shows whether they are listening, thinking or speaking, and turns red if their window needs a click or an unmute.
 Pick a voice per interviewer and press Listen to try it. The voices marked "Hindi speaker" are Hindi voices speaking English, so the accent is approximate.
+
+## Case studies
+
+Add a public link, a PDF, notes, or any mix. A link is opened in a hidden, signed-out Chrome on this computer; Claude gets its text and up to 12 pictures of it. Password-protected pages won't work, so use a PDF for those.

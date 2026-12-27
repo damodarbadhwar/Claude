@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ears, listen, natural, startVoice, voice } from './voice.mjs';
+import { readPage } from './page-reader.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url)), PORT = +process.env.PORT || 4321, WIN = process.platform === 'win32';
 const FILES = { '/': 'index.html', ...Object.fromEntries(['index.html', 'style.css', 'app.js', 'avatar.js', 'prompts.js', 'pdf.min.js', 'pdf.worker.min.js', 'nora.jpg', 'ben.jpg', 'ananya.jpg', 'arjun.jpg'].map(f => ['/' + f, f])) };
@@ -24,7 +25,7 @@ function askClaude({ input, images = [], tier }, signal) {
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--model', MODEL[tier] || MODEL.default, '--tools', none, '--setting-sources', none, '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence',
     '--system-prompt', WIN ? '"Follow the instructions in the message exactly."' : 'Follow the instructions in the message exactly.'];
   return new Promise((ok, no) => {
-    const p = spawn('claude', args, { cwd: tmpdir(), shell: WIN, signal }); let out = '', err = '';
+    const p = spawn('claude', args, { cwd: tmpdir(), shell: WIN, signal, env: { ...process.env, ...(tier === 'complex' ? {} : { MAX_THINKING_TOKENS: '0' }) } }); /* live replies skip long thinking */ let out = '', err = '';
     p.stdout.on('data', d => out += d); p.stderr.on('data', d => err += d); p.on('error', no); p.stdin.on('error', () => {});
     p.on('close', () => {
       const res = out.split('\n').map(l => { try { return JSON.parse(l); } catch { return null; } }).find(x => x?.type === 'result');
@@ -60,6 +61,7 @@ async function voiceFile(text, rate, nat, gender) {
     return await readFile(out);
   } finally { rm(dir, { recursive: true, force: true }).catch(() => {}); }
 }
+const note = (what, text = '') => console.log(`${new Date().toTimeString().slice(0, 8)}  ${what}${text ? ': ' + String(text).replace(/\s+/g, ' ').slice(0, 160) : ''}`);
 const meet = { scene: null, q: [], wait: null, seen: 0, n: 0, done: new Map() };
 const push = m => { meet.q.push(m); meet.wait?.(); };
 const here = () => !!meet.wait || Date.now() - meet.seen < 4000;
@@ -67,14 +69,14 @@ async function meetApi(url, q, r, body) {
   const ext = q.headers.origin === EXT, app = ORIGINS.includes(q.headers.origin);
   if (url === '/api/meet/poll' && q.method === 'GET') { /* only the extension can read this: browsers block other sites from reading it */
     if ((q.headers.origin && !ext) || q.headers['sec-fetch-site'] === 'cross-site') return [403, {}];
-    if (q.url.includes('hello')) { meet.inCall = false; meet.q = meet.scene ? [meet.scene] : []; for (const f of meet.done.values()) f({ ok: false, ms: 0 }); }
+    if (q.url.includes('hello')) { meet.inCall = false; note('Interviewer’s Meet window connected'); meet.q = meet.scene ? [meet.scene] : []; for (const f of meet.done.values()) f({ ok: false, ms: 0 }); }
     meet.wait?.(); if (!meet.q.length) await new Promise(ok => { const t = setTimeout(ok, 20000), end = () => { clearTimeout(t); ok(); }; meet.wait = end; r.on('close', end); });
     meet.wait = null; meet.seen = Date.now(); return r.destroyed ? null : [200, meet.q.splice(0)];
   }
   if (url === '/api/meet/status' && q.method === 'GET') return [200, { here: here(), inCall: here() && meet.inCall }];
   if (q.method !== 'POST') return [404, {}];
-  if (url === '/api/meet/done') { if (!ext) return [403, {}]; meet.done.get(body.id)?.(body); return [200, {}]; }
-  if (url === '/api/meet/state') { if (!ext) return [403, {}]; meet.inCall = !!body.inCall; return [200, {}]; }
+  if (url === '/api/meet/done') { if (!ext) return [403, {}]; if (!body.ok) note('Voice didn’t play in Meet', body.why); meet.done.get(body.id)?.(body); return [200, {}]; }
+  if (url === '/api/meet/state') { if (!ext) return [403, {}]; if (meet.inCall !== !!body.inCall) note(body.inCall ? 'Interviewer is in the call' : 'Interviewer is waiting to be let in'); meet.inCall = !!body.inCall; return [200, {}]; }
   if (!app) return [403, {}];
   if (url === '/api/meet/scene') { meet.scene = { type: 'scene', image: String(body.image), pts: body.pts, mood: body.mood }; if (here()) push(meet.scene); return [200, {}]; }
   if (url === '/api/meet/mode') { if (here()) push({ type: 'mode', mode: String(body.mode) }); return [200, {}]; }
@@ -83,7 +85,7 @@ async function meetApi(url, q, r, body) {
     if (!here()) return [409, { code: 'away' }];
     let wav; try { wav = await speech(body); } catch (e) { console.error('Voice:', e.message); return [500, { code: 'voice' }]; }
     const id = ++meet.n; let fin; const p = new Promise(ok => fin = ok); meet.done.set(id, fin); p.then(() => setTimeout(() => meet.done.delete(id), 60000)); meet['p' + id] = p;
-    push({ type: 'say', id, text: String(body.text), wav: wav.toString('base64') }); return [200, { id, ms: Math.round((wav.length - 44) / Math.max(1, wav.readUInt32LE(28)) * 1000) }];
+    note('Saying', body.text); push({ type: 'say', id, text: String(body.text), wav: wav.toString('base64') }); return [200, { id, ms: Math.round((wav.length - 44) / Math.max(1, wav.readUInt32LE(28)) * 1000) }];
   }
   if (url === '/api/meet/wait') { const p = meet['p' + body.id]; if (!p) return [404, {}]; const d = await Promise.race([p, new Promise(ok => setTimeout(() => ok({ ok: false, ms: 0 }), (+body.ms || 0) + 8000))]); delete meet['p' + body.id]; return [200, { ok: !!d.ok, ms: d.ms }]; }
   return [404, {}];
@@ -98,16 +100,21 @@ http.createServer(async (q, r) => {
     if (!ORIGINS.includes(q.headers.origin)) return send(403, { code: 'forbidden' });
     const ctl = new AbortController(); r.on('close', () => r.writableEnded || ctl.abort());
     try { const parts = []; let n = 0; for await (const c of q) { if ((n += c.length) > 40e6) return send(413, { code: 'prompt_too_large' }); parts.push(c); }
-      send(200, { text: await askClaude(JSON.parse(Buffer.concat(parts)), ctl.signal) }); }
-    catch (e) { if (!ctl.signal.aborted) send(500, { code: ['login', 'rate_limited'].includes(e.code) ? e.code : 'upstream_error' }); }
+      const t0 = Date.now(), text = await askClaude(JSON.parse(Buffer.concat(parts)), ctl.signal); note(`Claude replied in ${((Date.now() - t0) / 1000).toFixed(1)}s`); send(200, { text }); }
+    catch (e) { if (!ctl.signal.aborted) note('Claude didn’t answer', e.code || e.message); if (!ctl.signal.aborted) send(500, { code: ['login', 'rate_limited'].includes(e.code) ? e.code : 'upstream_error' }); }
     return;
   }
   if (q.method === 'GET' && url === '/api/voice') return send(200, { ...voice, ears });
   if (q.method === 'POST' && url === '/api/hear') { /* raw 16-bit, 16 kHz mic audio in, words out */
     if (!ORIGINS.includes(q.headers.origin)) return send(403, {});
-    try { const parts = []; let n = 0; for await (const c of q) { if ((n += c.length) > 4e6) return send(413, {}); parts.push(c); } const all = Buffer.concat(parts), a = await listen(new Uint8Array(all), q.url.includes('reset'), q.url.includes('flush')); send(200, { talking: a.talking, lines: a.lines }); }
+    try { const parts = []; let n = 0; for await (const c of q) { if ((n += c.length) > 4e6) return send(413, {}); parts.push(c); } const all = Buffer.concat(parts), a = await listen(new Uint8Array(all), q.url.includes('reset'), q.url.includes('flush')); for (const l of a.lines) note('Heard', l); send(200, { talking: a.talking, lines: a.lines }); }
     catch (e) { console.error('Listening:', e.message); send(503, {}); } return;
   }
+  if (q.method === 'POST' && url === '/api/page') { /* read a case study link */
+    if (!ORIGINS.includes(q.headers.origin)) return send(403, {}); let t = ''; for await (const c of q) if ((t += c).length > 3000) return send(413, {});
+    note('Reading your case study page'); try { const p = await readPage(t); note(`Read ${p.text.split(/\s+/).length} words and ${p.shots.length} screens`); send(200, p); } catch (e) { note('Couldn’t read the page', e.code || e.message); send(422, { code: e.code || 'page_failed' }); } return;
+  }
+  if (q.method === 'POST' && url === '/api/note') { if (!ORIGINS.includes(q.headers.origin)) return send(403, {}); let t = ''; for await (const c of q) if ((t += c).length > 400) return send(413, {}); note(t.replace(/[^\p{L}\p{N} .,’'-]/gu, '')); return send(200, {}); }
   if (q.method === 'POST' && url === '/api/voice') {
     if (!ORIGINS.includes(q.headers.origin)) return send(403, {});
     try { const parts = []; let n = 0; for await (const c of q) { if ((n += c.length) > 2e4) return send(413, {}); parts.push(c); } const b = JSON.parse(Buffer.concat(parts));

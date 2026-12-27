@@ -52,7 +52,7 @@
 
   const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
   
-  const tell = (id, ms, ok) => postMessage({ noraDone: { id, ms, ok } }, location.origin);
+  const tell = (id, ms, ok, why) => postMessage({ noraDone: { id, ms, ok, why } }, location.origin);
   const halt = () => { if (!playing) return; const p = playing; playing = null; p.src.onended = null; try { p.src.stop(); } catch {} face.end(0); tell(p.id, 0, true); };
   addEventListener('message', async e => {
     const m = e.source === window && e.origin === location.origin && e.data?.nora; if (!m) return;
@@ -68,7 +68,7 @@
         face.begin(m.text); face.msPer = buf.duration * 1000 / Math.max(1, face.tr.len);
         const me = playing = { id: m.id, src, t0: ctx.currentTime }; src.start();
         src.onended = () => { if (playing !== me) return; playing = null; face.end(0); tell(m.id, buf.duration * 1000, true); };
-      } catch (x) { console.warn('Nora voice', x); face.end(0); tell(m.id, 0, false); }
+      } catch (x) { console.warn('Nora voice', x); face.end(0); tell(m.id, 0, false, String(x?.message || x)); }
     }
   });
 })();
