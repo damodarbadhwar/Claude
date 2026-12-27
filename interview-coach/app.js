@@ -87,7 +87,7 @@ async function speak(text) {
 let ttsRefused = false;
 const enVoices = () => (window.speechSynthesis?.getVoices() || []).filter(v => /^en/i.test(v.lang)).sort((a, b) => b.localService - a.localService);
 const sysVoice = () => { const v = enVoices(); return v.find(x => x.name === set.sys) || v.find(x => /(ava|zoe|samantha|serena|karen|moira|aria|jenny|zira).*(premium|enhanced|natural)/i.test(x.name)) || v.find(x => /samantha|karen|moira|aria|jenny|zira|female/i.test(x.name)) || v[0] || null; };
-function fillVoices() { if (tts) return; const v = enVoices(), pick = sysVoice(); if (!v.length) return; $('#voice').innerHTML = v.map(x => `<option value="${esc(x.name)}">${esc(x.name)}</option>`).join(''); $('#voice').value = pick.name; }
+function fillVoices() { if (tts || !$('#voice')) return; const v = enVoices(), pick = sysVoice(); if (!v.length) return; $('#voice').innerHTML = v.map(x => `<option value="${esc(x.name)}">${esc(x.name)}</option>`).join(''); $('#voice').value = pick.name; }
 if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => fillVoices();
 
 /* ---------- microphone: Claude dictation first, browser speech as backup ---------- */
@@ -124,6 +124,13 @@ function wireDict() {
   dict.onState(e => { if (e.state === 'idle' && mic.on && !mic.stopping) mic.halt(e.reason); });
 }
 
+/* ---------- icons ---------- */
+const svg = d => `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const MIC = '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/>', CAM = '<rect x="3" y="6.5" width="12" height="11" rx="2.5"/><path d="m15 10.5 6-3v9l-6-3"/>', OFF = '<path d="M4 3.5 20.5 20"/>';
+const I = { mic: svg(MIC), micOff: svg(MIC + OFF), cam: svg(CAM), camOff: svg(CAM + OFF), cc: svg('<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M10.5 10.3a2 2 0 1 0 0 3.4M17 10.3a2 2 0 1 0 0 3.4"/>'), set: svg('<circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>'),
+  chat: svg('<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12.3h5"/>'), x: svg('<path d="m6 6 12 12M18 6 6 18"/>'), l: svg('<path d="m14.5 6-6 6 6 6"/>'), r: svg('<path d="m9.5 6 6 6-6 6"/>'),
+  end: '<svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor" aria-hidden="true"><path d="M12 8.5c-3.6 0-6.9 1.1-9.3 3-.5.4-.6 1.1-.3 1.7l1.4 2.4c.4.6 1.1.9 1.8.6l2.5-1c.5-.2.9-.7.9-1.3v-1.6a13 13 0 0 1 6 0v1.6c0 .6.4 1.1.9 1.3l2.5 1c.7.3 1.4 0 1.8-.6l1.4-2.4c.3-.6.2-1.3-.3-1.7-2.4-1.9-5.7-3-9.3-3z"/></svg>' };
+
 /* ---------- router ---------- */
 let S = null, view = '';           /* S: the live interview, plain JSON */
 function nav() {
@@ -136,7 +143,7 @@ function nav() {
 }
 addEventListener('hashchange', nav);
 const go = h => location.hash === '#' + h ? nav() : location.hash = h;
-const seat = (sel, cls) => { stage.className = 'stage ' + cls + (set.view === 'voice' && !cls ? ' voice' : ''); $(sel).append(stage); $('#menu').hidden = true; };
+const seat = (sel, cls) => { stage.className = 'stage ' + cls + (set.view === 'voice' && cls === 'tile' ? ' voice' : ''); $(sel).append(stage); };
 
 /* ---------- practice ---------- */
 const opts = (name, list) => `<div class="opts">${list.map(([v, l]) => `<label><input type="radio" name="${name}" value="${esc(v)}" ${String(set[name]) === String(v) ? 'checked' : ''}><span>${esc(l)}</span></label>`).join('')}</div>`;
@@ -232,20 +239,25 @@ function start() {
 async function call(resumed) {
   view = 'call'; $('#bar').hidden = true; pdf = null; slideN = 1; checking = false;
   const blob = await fget('deck-' + S.slot); if (blob) try { pdf = await openPdf(blob); } catch {}
-  app.innerHTML = `<div class="call ${pdf ? 'deck' : ''}">
-    ${pdf ? `<div class="side"><div class="slide" id="slide"></div><div class="row between"><button class="btn alt sml" id="s-p">Previous</button><span id="s-n" class="soft"></span><button class="btn alt sml" id="s-x">Next</button></div></div>` : ''}
-    <div class="side"><div class="who"><div><h1>Nora Ellis</h1><p class="soft sm">Hiring manager</p></div><span class="timer" id="time"></span></div>
-      <div id="seat"></div><ol class="steps">${PH.map(p => `<li data-p="${p[0]}">${p[1]}</li>`).join('')}</ol>
-      <p class="cap" id="cap" aria-live="polite"></p><p class="live" id="live"></p>
-      <div class="row" id="acts"></div>
-      <details id="typebox"><summary>Type instead</summary><form class="say"><textarea id="ty" aria-label="Your answer"></textarea><button class="btn sml">Send</button></form></details>
-      <details><summary>Transcript</summary><ul class="log" id="log"></ul></details></div></div>`;
-  seat('#seat', ''); scrollTo(0, 0);
+  app.innerHTML = `<div class="meet ${pdf ? 'sharing' : ''}">
+    <header class="top-strip"><ol class="steps">${PH.map(p => `<li data-p="${p[0]}">${p[1]}</li>`).join('')}</ol><div id="acts"></div></header>
+    <div class="room"><div class="tiles">
+        ${pdf ? `<section class="slide" aria-label="Your slides"><div id="slide"></div><div class="flip"><button class="rb" id="s-p" aria-label="Previous slide">${I.l}</button><span id="s-n"></span><button class="rb" id="s-x" aria-label="Next slide">${I.r}</button></div></section>` : ''}
+        <div class="people"><div id="seat"><span class="name">Nora Ellis</span></div><div id="you" class="you"><video id="self" autoplay muted playsinline hidden></video><span class="ava" aria-hidden="true">You</span><span class="name">You</span><span class="muted">${I.micOff}</span></div></div>
+        <div class="captions" id="caps"><p id="who"></p><p id="cap"></p></div></div>
+      <aside class="panel" id="panel" hidden><div class="row between"><h2>In-call messages</h2><button class="rb" id="p-x" aria-label="Close messages">${I.x}</button></div><ul class="log" id="log"></ul><form class="say"><textarea id="ty" aria-label="Type instead of talking" placeholder="Type instead of talking"></textarea><button class="btn sml">Send</button></form></aside></div>
+    <footer class="ctl"><p class="meta"><span id="time"></span><span class="ttl">${esc(S.caseTitle)}</span></p>
+      <div class="btns"><button class="rb" id="mic"></button><button class="rb" id="cam" aria-label="Turn on camera" aria-pressed="false">${I.camOff}</button><button class="rb" id="cc" aria-label="Captions" aria-pressed="true">${I.cc}</button><button class="rb" id="more" aria-label="Voice settings" aria-expanded="false">${I.set}</button><button class="rb hang" id="end" aria-label="End interview">${I.end}</button></div>
+      <div class="right"><button class="rb" id="chat-b" aria-label="In-call messages" aria-expanded="false">${I.chat}</button></div>
+      <div id="menu" class="menu" hidden><label for="voice">Nora’s voice</label><select id="voice"><option value="airy">Airy</option><option value="buttery">Buttery</option><option value="glassy">Glassy</option><option value="rounded">Rounded</option></select>
+        <label for="rate">Pace</label><select id="rate"><option value="0.9">Slower</option><option value="1">Normal</option><option value="1.12">Brisk</option></select>
+        <label class="chk"><input type="checkbox" id="mute"> Text only, no voice</label><label class="chk"><input type="checkbox" id="vonly"> Hide her video</label></div></footer></div>`;
+  seat('#seat', 'tile'); wireCall();
   if (pdf) { $('#s-p').onclick = () => slide(-1); $('#s-x').onclick = () => slide(1); slide(0); }
   $('.say').onsubmit = e => { e.preventDefault(); const t = $('#ty').value.trim(); if (!t || thinking) return; $('#ty').value = ''; stopSpeak(); S.phase === 'present' ? (addYou(t, 0), paint()) : reply(t, 0); };
-  clearInterval(clock); tick = performance.now(); clock = setInterval(() => { if (!S) return clearInterval(clock); const n = performance.now(); S.used += n - tick; tick = n; const e = $('#time'); if (e) { e.textContent = `${mmss(S.used)} of ${S.len}:00`; } }, 500);
+  clearInterval(clock); tick = performance.now(); clock = setInterval(() => { if (!S) return clearInterval(clock); const n = performance.now(); S.used += n - tick; tick = n; const e = $('#time'); if (e) { e.textContent = `${mmss(S.used)} / ${S.len}:00`; } }, 500);
   mic.take(); mic.ui = paint; mic.ended = micEnded; mic.heard = maybeCut;
-  if (!mic.can) $('#typebox').open = true;
+  if (!mic.can) panel(true);
   paint(); saveDraft();
   const last = S.turns.filter(t => t.who === 'nora').at(-1);
   if (resumed && S.turns.at(-1).who === 'you' && S.phase !== 'present') next(); else { await speak(last.text); paint(); }
@@ -253,18 +265,39 @@ async function call(resumed) {
 async function slide(d) { if (!pdf) return; slideN = Math.min(pdf.numPages, Math.max(1, slideN + d)); const n = slideN, c = await pageCanvas(pdf, n, 1920, 1080); if (n !== slideN || !$('#slide')) return; $('#slide').replaceChildren(c); $('#s-n').textContent = `${n} of ${pdf.numPages}`; $('#s-p').disabled = n === 1; $('#s-x').disabled = n === pdf.numPages; }
 function paint() {
   if (view !== 'call' || !S || !$('#cap')) return;
-  const nora = S.turns.filter(t => t.who === 'nora').at(-1), m = $('#mic'), present = S.phase === 'present';
-  $('#cap').textContent = thinking ? '' : nora.text;
+  const nora = S.turns.filter(t => t.who === 'nora').at(-1), m = $('#mic'), present = S.phase === 'present', begun = S.turns.some(t => t.who === 'you');
   $$('.steps li').forEach((li, i) => { const at = PH.findIndex(p => p[0] === S.phase); li.className = i === at ? 'now' : i < at ? 'did' : ''; });
-  m.classList.toggle('on', mic.on); m.classList.toggle('ready', !mic.on && !thinking); m.disabled = !mic.can || !!thinking; m.setAttribute('aria-label', mic.on ? 'Stop talking' : 'Start talking');
-  if (mic.on) status('listening', present ? 'Listening' : 'Listening, tap when done'); else if (thinking) status('thinking', 'Thinking'); else if (stage.dataset.mode === 'listening') status('idle');
-  const live = $('#live');
-  if (mic.on || mic.buf) { const t = mic.buf.trim().slice(-260), e = document.createElement('em'); e.textContent = ' ' + mic.part; live.replaceChildren(t, e); if (!t && !mic.part) live.textContent = 'Go ahead, she’s listening.'; }
-  else if (thinking) live.innerHTML = '<span class="dots" role="status" aria-label="Nora is thinking"><i></i><i></i><i></i></span>'; else live.textContent = !mic.can ? 'Type your answer below.' : present ? (S.turns.some(t => t.who === 'you') ? 'Paused. Tap the mic to carry on, or finish when you’re done.' : 'Tap the mic or press Space to start presenting.') : 'Tap the mic or press Space to answer.';
-  const has = S.turns.some(t => t.who === 'you') || mic.buf.trim(), a = $('#acts');
-  const want = thinking?.failed ? 'retry' : present && has ? 'done' : '';
+  m.disabled = !mic.can || !!thinking; if (m.dataset.on !== String(mic.on)) { m.dataset.on = mic.on; m.innerHTML = mic.on ? I.mic : I.micOff; }
+  m.setAttribute('aria-label', mic.on ? 'Mute' : 'Unmute'); $('#you').classList.toggle('talk', mic.on);
+  if (mic.on) status('listening'); else if (thinking) status('thinking'); else if (stage.dataset.mode === 'listening') status('idle');
+  /* captions: whoever has the floor, then what to do next */
+  const who = $('#who'), cap = $('#cap'), tip = t => { who.className = 'tip-line'; who.textContent = t; };
+  if (mic.on) { who.className = ''; who.textContent = 'You'; const said = (mic.buf.trim() + ' ' + mic.part).trim(); cap.textContent = said.slice(-190) || 'Go ahead, she’s listening.'; if (!present) { const i = document.createElement('small'); i.textContent = 'Mute when you’ve finished answering.'; cap.append(i); } }
+  else if (thinking) { who.className = ''; who.textContent = 'Nora Ellis'; cap.innerHTML = '<span class="dots" role="status" aria-label="Nora is thinking"><i></i><i></i><i></i></span>'; }
+  else { who.className = ''; who.textContent = 'Nora Ellis'; cap.textContent = nora.text; const i = document.createElement('small'); i.textContent = !mic.can ? 'Type your answer in the messages panel.' : present ? begun ? 'You’re muted. Unmute to carry on presenting.' : 'Unmute or press Space to start presenting.' : 'Unmute or press Space to answer.'; cap.append(i); }
+  const a = $('#acts'), want = thinking?.failed ? 'retry' : present && (begun || mic.buf.trim()) ? 'done' : '';
   if (a.dataset.w !== want) { a.dataset.w = want; a.innerHTML = want === 'done' ? '<button class="btn sml">I’m done presenting</button>' : want === 'retry' ? '<button class="btn sml">Try again</button>' : ''; if (want) $('button', a).onclick = want === 'done' ? donePresenting : () => next(); }
-  $('#log').innerHTML = S.turns.map(t => `<li><b>${t.who === 'nora' ? 'Nora' : 'You'}</b><p>${esc(t.text)}</p></li>`).join('');
+  const log = $('#log'); if (log.childElementCount !== S.turns.length) { log.innerHTML = S.turns.map(t => `<li><b>${t.who === 'nora' ? 'Nora Ellis' : 'You'}</b><p>${esc(t.text)}</p></li>`).join(''); log.scrollTop = log.scrollHeight; }
+}
+/* camera is only a mirror: nothing is recorded or sent */
+let camS = null;
+const camOff = () => { camS?.getTracks().forEach(t => t.stop()); camS = null; const v = $('#self'), b = $('#cam'); if (v) { v.srcObject = null; v.hidden = true; } if (b) { b.innerHTML = I.camOff; b.setAttribute('aria-label', 'Turn on camera'); b.setAttribute('aria-pressed', false); } };
+async function camToggle() {
+  if (camS) return camOff(); const b = $('#cam'); b.disabled = true;
+  try { const s = await navigator.mediaDevices.getUserMedia({ video: { width: 1280 } }); if (view !== 'call') return s.getTracks().forEach(t => t.stop()); camS = s; const v = $('#self'); v.srcObject = s; v.hidden = false; b.innerHTML = I.cam; b.setAttribute('aria-label', 'Turn off camera'); b.setAttribute('aria-pressed', true); }
+  catch { toast('The camera isn’t available. Check your browser’s camera permission.'); } if (b.isConnected) b.disabled = false;
+}
+const panel = o => { $('#panel').hidden = !o; $('#chat-b').setAttribute('aria-expanded', o); };
+const menu = o => { const m = $('#menu'); if (!m) return; m.hidden = !o; $('#more').setAttribute('aria-expanded', o); };
+function wireCall() {
+  $('#mic').onclick = toggleMic; $('#end').onclick = endCall; $('#cam').onclick = camToggle;
+  $('#chat-b').onclick = () => { panel($('#panel').hidden); if (!$('#panel').hidden) $('#ty').focus(); }; $('#p-x').onclick = () => { panel(false); $('#chat-b').focus(); };
+  const cc = on => { $('#caps').hidden = !on; $('#cc').setAttribute('aria-pressed', on); set.cc = on; saveSet(); }; $('#cc').onclick = () => cc($('#caps').hidden); cc(set.cc !== false);
+  $('#more').onclick = () => { fillVoices(); menu($('#menu').hidden); };
+  $('#voice').value = set.voice; $('#rate').value = set.rate; $('#mute').checked = set.mute; $('#vonly').checked = set.view === 'voice'; fillVoices();
+  $('#voice').onchange = e => { set[tts ? 'voice' : 'sys'] = e.target.value; saveSet(); }; $('#rate').onchange = e => { set.rate = e.target.value; saveSet(); tts?.setRate?.(+set.rate); };
+  $('#mute').onchange = e => { set.mute = e.target.checked; saveSet(); if (set.mute) stopSpeak(); };
+  $('#vonly').onchange = e => { set.view = e.target.checked ? 'voice' : 'video'; saveSet(); stage.classList.toggle('voice', e.target.checked); };
 }
 const addYou = (text, ms) => { if (text) S.turns.push({ who: 'you', phase: S.phase, text, ms }); saveDraft(); };
 async function toggleMic() {
@@ -272,12 +305,12 @@ async function toggleMic() {
   if (view !== 'call' || thinking) return;
   if (!mic.on) { mic.start(); return; }
   await mic.stop(); const { text, ms } = mic.take();
-  if (S.phase === 'present') { addYou(text, ms); paint(); } else if (text) reply(text, ms); else { paint(); toast('I didn’t catch that. Tap the mic and try again.'); }
+  if (S.phase === 'present') { addYou(text, ms); paint(); } else if (text) reply(text, ms); else { paint(); toast('I didn’t catch that. Unmute and try again.'); }
 }
 function micEnded(reason) {
   const { text, ms } = mic.take(); if (!S) return;
   if (S.phase === 'present') addYou(text, ms); else if (text) { mic.buf = text; mic.ms = ms; }
-  paint(); toast({ hidden: 'The mic stopped because you left this tab. Tap it to carry on.', time_limit: 'The mic timed out. Tap it to carry on.', viewer_stopped: 'Mic paused. Tap it to carry on.' }[reason] || 'The mic dropped out. Tap it to carry on.');
+  paint(); toast({ hidden: 'The mic stopped because you left this tab. Unmute to carry on.', time_limit: 'The mic timed out. Unmute to carry on.', viewer_stopped: 'Mic paused. Unmute to carry on.' }[reason] || 'The mic dropped out. Unmute to carry on.');
 }
 async function donePresenting() { const b = $('#acts button'); if (b) b.disabled = true; await mic.stop(); const { text, ms } = mic.take(); addYou(text, ms); S.phase = 'qa'; cutAt = 0; next(); }
 function reply(text, ms) { addYou(text, ms); next(); }
@@ -307,7 +340,7 @@ async function next() {
     if (step === 'close') S.phase = 'close'; else if (step !== 'bye') S.q++;
     S.turns.push({ who: 'nora', phase: S.phase, text: say }); thinking = null; saveDraft(); paint(); await speak(say); 
     if (S !== me) return; if (step === 'bye') finish(); else paint();
-  } catch (e) { if (S !== me || e.code === 'cancelled') return; thinking = { failed: true }; status('idle'); paint(); $('#live').textContent = errText(e); thinking = null; const a = $('#acts'); a.dataset.w = 'retry'; }
+  } catch (e) { if (S !== me || e.code === 'cancelled') return; thinking = { failed: true }; status('idle'); paint(); $('#cap').textContent = errText(e); $('#caps').hidden = false; thinking = null; const a = $('#acts'); a.dataset.w = 'retry'; }
 }
 async function endCall() {
   if (view !== 'call') return; thinking?.ctl?.abort(); thinking = null; stopSpeak(); await mic.stop(); const { text, ms } = mic.take(); addYou(text, ms);
@@ -315,7 +348,7 @@ async function endCall() {
   dlg.innerHTML = `<div class="form"><h2>${n < 60 ? 'Leave this interview?' : 'End and get your score?'}</h2><p>${n < 60 ? 'You haven’t said enough for Nora to score it fairly.' : 'Nora will switch to coach and go through how it went.'}</p><div class="row">${n < 60 ? '' : '<button class="btn sml" id="e-s">Get my score</button>'}<button class="btn alt sml" id="e-k">Keep going</button><button class="link" id="e-l">Leave without a score</button></div></div>`;
   dlg.oncancel = null; dlg.showModal(); paint();
   if ($('#e-s')) $('#e-s').onclick = () => { dlg.close(); finish(); }; $('#e-k').onclick = () => { dlg.close(); if (S.turns.at(-1).who === 'you' && S.phase !== 'present') next(); };
-  $('#e-l').onclick = () => { dlg.close(); clearInterval(clock); ls.set('draft', null); S = null; mic.ui = () => {}; go('practice'); };
+  $('#e-l').onclick = () => { dlg.close(); clearInterval(clock); camOff(); ls.set('draft', null); S = null; mic.ui = () => {}; go('practice'); };
 }
 
 /* ---------- scoring ---------- */
@@ -337,7 +370,7 @@ function clean(r, turns) {
     strengths: (r.strengths || []).slice(0, 3).map(x => ({ point: str(x.point, 400), quote: q(x.quote) })), improvements: r.improvements.slice(0, 3).map(x => ({ title: str(x.title, 160), what: str(x.what_happened), quote: q(x.quote), tip: str(x.try_this), say: str(x.say_it_like, 1500) })) };
 }
 async function finish() {
-  clearInterval(clock); stopSpeak(); thinking = null; view = 'scoring'; $('#bar').hidden = true; const me = S; saveDraft();
+  clearInterval(clock); camOff(); stopSpeak(); thinking = null; view = 'scoring'; $('#bar').hidden = true; const me = S; saveDraft();
   const m = measure(S.turns); mic.ui = () => {}; mic.heard = null;
   app.innerHTML = `<div class="top" style="margin-top:4vh"><div id="seat"></div><div style="display:grid;gap:20px"><h1>Nora is writing up your feedback</h1><p class="soft" id="w" role="status">This usually takes a minute or two.</p><div class="load" aria-hidden="true"></div><div class="stats">${statHtml(m)}</div><div class="row" id="wa"></div></div></div>`;
   seat('#seat', 'mini'); status('thinking', 'Coach');
@@ -363,7 +396,7 @@ function report(id) {
   <section class="card"><h2 style="margin-bottom:22px">Fix these first</h2><div class="fix">${r.improvements.map(i => `<article><div><h3>${esc(i.title)}</h3><p style="margin-top:6px">${esc(i.what)}</p>${i.quote ? `<blockquote>“${esc(i.quote)}”</blockquote>` : ''}</div><div class="try"><b>Try this</b><p>${esc(i.tip)}</p>${i.say ? `<b style="margin-top:12px">Say it like this</b><p>${esc(i.say)}</p>` : ''}</div></article>`).join('')}</div></section>
   <section class="card"><h2>How each area scored</h2><p class="soft sm" style="margin:6px 0 20px">Out of 5, where 3 meets the bar for the role.${prev ? ' The tick mark is your previous run.' : ''}</p><div class="bars">${RUBRIC.map(([k, l]) => { const s = r.scores[k], p = prev?.report.scores[k]?.score; return `<div class="bar"><span>${l}</span><div class="tr">${s.score != null ? `<i style="width:${s.score * 20}%"></i>` : ''}${p != null ? `<u style="left:${p * 20}%" title="Previous run: ${p}"></u>` : ''}</div><b>${s.score ?? '–'}</b><p>${s.score == null ? 'Didn’t come up. ' : ''}${esc(s.why)}</p></div>`; }).join('')}</div></section>
   <section class="two"><div class="card"><h2>Keep doing</h2><ul class="plain">${r.strengths.map(s => `<li>${esc(s.point)}${s.quote ? `<blockquote>“${esc(s.quote)}”</blockquote>` : ''}</li>`).join('')}</ul></div><div class="card"><h2>Before next time</h2><p style="margin:14px 0 20px">${esc(r.drill)}</p><button class="btn sml" id="again">Practise again</button></div></section>
-  <section class="card"><h2>Talk it through with Nora</h2><p class="soft" style="margin:6px 0 14px">Ask why, push back, or rehearse an answer.</p><ul class="log" id="chat" aria-live="polite"></ul><p class="live" id="clive"></p><form class="say"><button type="button" class="mic btn alt" id="cm" aria-label="Talk to Nora" style="padding:0;flex:none;margin:0">${$('#mic svg').outerHTML}</button><textarea id="cq" aria-label="Message to Nora" placeholder="How do I answer the metrics question?"></textarea><button class="btn sml">Send</button></form></section>
+  <section class="card"><h2>Talk it through with Nora</h2><p class="soft" style="margin:6px 0 14px">Ask why, push back, or rehearse an answer.</p><ul class="log" id="chat" aria-live="polite"></ul><p class="live" id="clive"></p><form class="say"><button type="button" class="mic btn alt" id="cm" aria-label="Talk to Nora" style="padding:0;flex:none;margin:0">${I.mic}</button><textarea id="cq" aria-label="Message to Nora" placeholder="How do I answer the metrics question?"></textarea><button class="btn sml">Send</button></form></section>
   <details class="card"><summary>Full transcript</summary><ul class="log">${d.turns.map(t => `<li><b>${t.who === 'nora' ? 'Nora' : 'You'}</b><p>${esc(t.text)}</p></li>`).join('')}</ul></details></div>`;
   seat('#seat', 'mini'); status('idle'); mic.take();
   const h = $('#hear'); h.onclick = async () => { if (face.live || stage.dataset.mode !== 'idle') return stopSpeak(); h.textContent = 'Stop'; await speak(r.spoken); if (h.isConnected) h.textContent = 'Hear it from Nora'; };
@@ -404,17 +437,9 @@ function progress() {
 
 /* ---------- controls ---------- */
 const showModal = dlg.showModal.bind(dlg); let opener; dlg.showModal = () => { opener = document.activeElement; showModal(); }; dlg.onclose = () => { if (opener?.isConnected) opener.focus(); };
-$('#mic').onclick = toggleMic; $('#end').onclick = endCall;
-const setView = v => { set.view = v; saveSet(); $('#m-video').setAttribute('aria-pressed', v === 'video'); $('#m-voice').setAttribute('aria-pressed', v === 'voice'); if (view === 'call') stage.classList.toggle('voice', v === 'voice'); };
-$('#m-video').onclick = () => setView('video'); $('#m-voice').onclick = () => setView('voice'); setView(set.view);
-const menu = o => { $('#menu').hidden = !o; $('#more').setAttribute('aria-expanded', o); };
-$('#more').onclick = () => { fillVoices(); menu($('#menu').hidden); };
-$('#voice').value = set.voice; $('#rate').value = set.rate; $('#mute').checked = set.mute;
-$('#voice').onchange = e => { set[tts ? 'voice' : 'sys'] = e.target.value; saveSet(); }; $('#rate').onchange = e => { set.rate = e.target.value; saveSet(); tts?.setRate?.(+set.rate); };
-$('#mute').onchange = e => { set.mute = e.target.checked; saveSet(); if (set.mute) stopSpeak(); };
-addEventListener('pointerdown', e => { if (!$('#menu').hidden && !e.target.closest('#menu,#more')) menu(false); });
+addEventListener('pointerdown', e => { if ($('#menu') && !$('#menu').hidden && !e.target.closest('#menu,#more')) menu(false); });
 addEventListener('keydown', e => {
-  if (e.key === 'Escape' && !$('#menu').hidden) { e.preventDefault(); return menu(false); }
+  if (e.key === 'Escape' && $('#menu') && !$('#menu').hidden) { e.preventDefault(); return menu(false); }
   if (view !== 'call' || dlg.open || e.target.closest?.('input,textarea,select,summary') || e.repeat) return;
   if (e.code === 'Space' && !e.target.closest?.('button:not(#mic)')) { e.preventDefault(); toggleMic(); }
   if (e.key === 'ArrowRight') slide(1); if (e.key === 'ArrowLeft') slide(-1);
