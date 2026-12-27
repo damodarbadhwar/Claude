@@ -25,6 +25,7 @@ async function ask(input, opts = {}, json) {
 /* ---------- storage: private db when signed in, this browser otherwise ---------- */
 const DEF = { slot: 'c1', style: 'After I finish', nat: 'US', gender: 'Female', mood: 'Calm', judge: 'Relaxed', len: 20, role: 'Lead UX designer', jd: '', voice: 'airy', rate: '1', mute: false, view: 'video' };
 const set = { ...DEF, ...ls.get('set', {}) };
+if (set.mood === 'Roast') set.mood = 'Calm';
 const saveSet = () => ls.set('set', set);
 let col = null, docs = ls.get('docs', {});
 async function openStore() {
@@ -256,7 +257,7 @@ function practice() {
     <div class="pair"><fieldset><legend>Interviewer from</legend>${opts('nat', [['India', 'India'], ['US', 'US']])}</fieldset>
       <fieldset><legend>Gender</legend>${opts('gender', [['Female', 'Female'], ['Male', 'Male']])}</fieldset></div>
     <div id="vr"></div>
-    ${set.roast ? '' : `<fieldset><legend>Temperament</legend>${opts('mood', Object.keys(MOODS).map(k => [k, k === 'Pressure' ? 'High pressure' : k]), 'wrap')}<p class="soft sm hint">${moodOf(set).line}</p></fieldset>
+    ${set.roast ? '' : `<fieldset><legend>Temperament</legend>${opts('mood', Object.keys(MOODS).filter(k => k !== 'Roast').map(k => [k, k === 'Pressure' ? 'High pressure' : k]), 'wrap')}<p class="soft sm hint">${moodOf(set).line}</p></fieldset>
     <fieldset><legend>Assessment style</legend>${opts('judge', Object.keys(JUDGES).map(k => [k, k]))}<p class="soft sm hint">${judgeOf(set).line} Your score uses the same scale either way.</p></fieldset>
     <fieldset><legend>How long?</legend>${opts('len', [[10, '10 min'], [20, '20 min'], [30, '30 min']])}</fieldset>
     `}
