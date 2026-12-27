@@ -124,3 +124,5 @@ summary::after{content:"";width:8px;height:8px;border:solid currentColor;border-
 .meet .btn{background:#a8c7fa;color:#062e6f}
 @media(max-width:860px){.panel{position:absolute;z-index:6;inset:8px 8px 92px;width:auto}.sharing .tiles{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1.2fr) minmax(0,1fr);gap:10px}.sharing .people{grid-template-rows:none;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}.sharing .captions{right:0;left:0;bottom:8px}.ctl{grid-template-columns:1fr auto;padding-inline:12px}.meta{display:none}.btns{justify-content:center}}
 @media(max-width:480px){.room{padding:0 8px}.top-strip{padding:8px;flex-wrap:wrap}.steps{gap:0;font-size:13px}.steps li{padding:5px 9px}.btns{gap:6px}.rb{width:46px;height:46px}#mic{width:54px}.rb.hang{width:58px}.captions{left:8px;right:8px;bottom:auto;top:auto;bottom:10px}.meet:not(.sharing) .you{top:10px;right:10px;bottom:auto}.meet:not(.sharing) .people #seat>.name{top:10px;bottom:auto}.meet .menu{left:8px;transform:none}}
+
+.howto{margin:12px 0 0;padding-left:22px;display:grid;gap:10px}

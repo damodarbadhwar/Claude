@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Nora for Google Meet",
+  "version": "1.0",
+  "description": "Lets your local Interview coach join a Google Meet call as a clearly labelled AI participant.",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwfg2SoousjMtnZhbm3b/r6c+J3FD2MmimCwl6EyLQUEFt3MBYhpDE5teVsnkgjwNEfkZU4ltfSRQwXGzZE9nZ4Ac4/N4/2o5dtM2BmzlxLL1Xwi2JsFY9W/NnNJDf3r4Kpxe6SlTCkZakYXfGulTyZ0RciWvzfsMsk4s6TNcpbxNA49ToUtmsgUiD5UZ5CjxR8YyyH0hSorV1WmvuMpsKB+x5u8hfp7Tu7SuJ0fUwqlrxYzpFpKxLi38pT4ZBpzKYjEIOALS21EyRwlMRR+Fwf+fGrjmWOY5zqg0sGP30X/ipM/y9OrnJu6O+uVjZlM3sRKvfKXfSyfSdzZ72mc39QIDAQAB",
+  "host_permissions": ["http://localhost/*"],
+  "background": { "service_worker": "meet-worker.js" },
+  "externally_connectable": { "matches": ["http://localhost/*"] },
+  "content_scripts": [
+    { "matches": ["https://meet.google.com/*"], "js": ["avatar.js", "meet-page.js"], "run_at": "document_start", "world": "MAIN" },
+    { "matches": ["https://meet.google.com/*"], "js": ["meet-bridge.js"], "run_at": "document_start" }
+  ]
+}

@@ -1,7 +1,7 @@
 // Runs Interview coach on this computer: node server.mjs
 // Serves the page on 127.0.0.1 only, and answers its questions with your Claude Code login.
 import http from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -35,6 +35,50 @@ function askClaude({ input, images = [], tier }, signal) {
   });
 }
 
+/* ---------- Nora in Google Meet ---------- */
+const EXT = 'chrome-extension://klgpimhknopmgljiidcgpcainlfmlajc';
+const run = (cmd, args, input, env) => new Promise((ok, no) => { const p = spawn(cmd, args, { env: { ...process.env, ...env } }); let o = '', e = ''; p.stdout.on('data', d => o += d); p.stderr.on('data', d => e += d); p.stdin.on('error', () => {}); p.on('error', no); p.on('close', c => c ? no(new Error(e.slice(0, 300) || cmd + ' failed')) : ok(o)); p.stdin.end(input || ''); });
+let macVoice;
+async function voiceFile(text, rate) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'nora-')), out = path.join(dir, 'a.wav');
+  try {
+    if (process.platform === 'darwin') {
+      macVoice ??= (async () => { const v = (await run('say', ['-v', '?'])).split('\n').map(l => l.match(/^(.+?)\s+(en[_-]\w+)\s/)?.[1]).filter(Boolean); return [/^(Ava|Zoe|Allison|Serena|Samantha).*Premium/, /^(Ava|Zoe|Allison|Serena|Samantha).*Enhanced/, /^Samantha/, /^(Karen|Moira)/].map(x => v.find(n => x.test(n))).find(Boolean); })();
+      const v = await macVoice; await run('say', [...(v ? ['-v', v] : []), '-r', String(Math.round(180 * rate)), '--file-format=WAVE', '--data-format=LEI16@24000', '-o', out, '-f', '-'], text);
+    } else if (WIN) {
+      await run('powershell', ['-NoProfile', '-Command', "[Console]::InputEncoding=[Text.Encoding]::UTF8;Add-Type -AssemblyName System.Speech;$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;$s.SelectVoiceByHints('Female');$s.Rate=[int]$env:NORA_RATE;$s.SetOutputToWaveFile($env:NORA_OUT);$s.Speak([Console]::In.ReadToEnd());$s.Dispose()"], text, { NORA_OUT: out, NORA_RATE: String(Math.round((rate - 1) * 10)) });
+    } else await run('espeak-ng', ['-v', 'en-us+f3', '-s', String(Math.round(165 * rate)), '-w', out, '--stdin'], text);
+    return await readFile(out);
+  } finally { rm(dir, { recursive: true, force: true }).catch(() => {}); }
+}
+const meet = { scene: null, q: [], wait: null, seen: 0, n: 0, done: new Map() };
+const push = m => { meet.q.push(m); meet.wait?.(); };
+const here = () => !!meet.wait || Date.now() - meet.seen < 4000;
+async function meetApi(url, q, r, body) {
+  const ext = q.headers.origin === EXT, app = ORIGINS.includes(q.headers.origin);
+  if (url === '/api/meet/poll' && q.method === 'GET') { /* only the extension can read this: browsers block other sites from reading it */
+    if ((q.headers.origin && !ext) || q.headers['sec-fetch-site'] === 'cross-site') return [403, {}];
+    if (q.url.includes('hello')) { meet.q = meet.scene ? [meet.scene] : []; for (const f of meet.done.values()) f({ ok: false, ms: 0 }); }
+    meet.wait?.(); if (!meet.q.length) await new Promise(ok => { const t = setTimeout(ok, 20000), end = () => { clearTimeout(t); ok(); }; meet.wait = end; r.on('close', end); });
+    meet.wait = null; meet.seen = Date.now(); return r.destroyed ? null : [200, meet.q.splice(0)];
+  }
+  if (url === '/api/meet/status' && q.method === 'GET') return [200, { here: here() }];
+  if (q.method !== 'POST') return [404, {}];
+  if (url === '/api/meet/done') { if (!ext) return [403, {}]; meet.done.get(body.id)?.(body); return [200, {}]; }
+  if (!app) return [403, {}];
+  if (url === '/api/meet/scene') { meet.scene = { type: 'scene', image: String(body.image), pts: body.pts }; if (here()) push(meet.scene); return [200, {}]; }
+  if (url === '/api/meet/mode') { if (here()) push({ type: 'mode', mode: String(body.mode) }); return [200, {}]; }
+  if (url === '/api/meet/stop') { push({ type: 'stop' }); return [200, {}]; }
+  if (url === '/api/meet/say') {
+    if (!here()) return [409, { code: 'away' }];
+    let wav; try { wav = await voiceFile(String(body.text).slice(0, 2500), Math.min(1.5, Math.max(.7, +body.rate || 1))); } catch (e) { console.error('Voice:', e.message); return [500, { code: 'voice' }]; }
+    const id = ++meet.n; let fin; const p = new Promise(ok => fin = ok); meet.done.set(id, fin); p.then(() => setTimeout(() => meet.done.delete(id), 60000)); meet['p' + id] = p;
+    push({ type: 'say', id, text: String(body.text), wav: wav.toString('base64') }); return [200, { id, ms: Math.round((wav.length - 44) / Math.max(1, wav.readUInt32LE(28)) * 1000) }];
+  }
+  if (url === '/api/meet/wait') { const p = meet['p' + body.id]; if (!p) return [404, {}]; const d = await Promise.race([p, new Promise(ok => setTimeout(() => ok({ ok: false, ms: 0 }), (+body.ms || 0) + 8000))]); delete meet['p' + body.id]; return [200, { ok: !!d.ok, ms: d.ms }]; }
+  return [404, {}];
+}
+
 http.createServer(async (q, r) => {
   const send = (code, body, type = 'application/json') => { if (!r.destroyed) r.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }).end(type === 'application/json' ? JSON.stringify(body) : body); };
   if (!ORIGINS.includes('http://' + q.headers.host)) return send(403, { code: 'forbidden' });
@@ -46,6 +90,11 @@ http.createServer(async (q, r) => {
     try { const parts = []; let n = 0; for await (const c of q) { if ((n += c.length) > 40e6) return send(413, { code: 'prompt_too_large' }); parts.push(c); }
       send(200, { text: await askClaude(JSON.parse(Buffer.concat(parts)), ctl.signal) }); }
     catch (e) { if (!ctl.signal.aborted) send(500, { code: ['login', 'rate_limited'].includes(e.code) ? e.code : 'upstream_error' }); }
+    return;
+  }
+  if (url.startsWith('/api/meet/')) {
+    try { let body; if (q.method === 'POST') { if (![...ORIGINS, EXT].includes(q.headers.origin)) return send(403, {}); const parts = []; let n = 0; for await (const c of q) { if ((n += c.length) > 40e6) return send(413, {}); parts.push(c); } body = JSON.parse(Buffer.concat(parts) || '{}'); }
+      const a = await meetApi(url, q, r, body); if (a) send(...a); } catch { send(400, {}); }
     return;
   }
   const f = Object.hasOwn(FILES, url) && FILES[url]; if (q.method !== 'GET' || !f) return send(404, { code: 'not_found' });

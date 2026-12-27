@@ -51,15 +51,66 @@ const idb = (mode, fn) => new Promise((ok, no) => { const r = indexedDB.open('ic
   r.onsuccess = () => { const q = fn(r.result.transaction('f', mode).objectStore('f')); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); }; });
 const fget = k => idb('readonly', s => s.get(k)).catch(() => null), fput = (k, v) => idb('readwrite', s => s.put(v, k)).catch(() => toast('This browser won’t keep the file. You’ll need to add it again next time.')), fdel = k => idb('readwrite', s => s.delete(k)).catch(() => {});
 
+/* ---------- Google Meet: Nora's window is a puppet, this page is the brain ---------- */
+const EXT = 'klgpimhknopmgljiidcgpcainlfmlajc'; let meetOn = false, pulse;
+const post = async (u, b) => { const r = await fetch(u, { method: 'POST', body: JSON.stringify(b) }); if (!r.ok) throw { status: r.status }; return r.json(); };
+const ext = m => new Promise(ok => { try { if (!window.chrome?.runtime?.sendMessage) return ok(null); chrome.runtime.sendMessage(EXT, m, a => { void chrome.runtime.lastError; ok(a || null); }); } catch { ok(null); } });
+const DONE = /\b(that(?:['’]s| is) (?:it|the end|all|everything|my (?:case study|presentation))|i(?:['’]m| am) (?:done|finished)|end of (?:my|the) (?:presentation|case study)|(?:happy to take|do you have|any) (?:any )?questions)\b[^\p{L}]*(?:\p{L}+[^\p{L}]*){0,4}$/iu;
+/* hands-free turns: she answers after you pause */
+function listenTurns() {
+  if (!meetOn || view !== 'call' || !S || !mic.on || thinking || checking || mic.turning) return;
+  const gap = performance.now() - mic.last, said = mic.buf.trim();
+  const act = async f => { mic.turning = true; try { await f(); } finally { mic.turning = false; } };
+  if (S.phase !== 'present') { if (said && !mic.part && gap > 2600) act(toggleMic); return; }
+  if (gap > 1800 && DONE.test(said)) return act(donePresenting);
+  if (gap > 15000 && !S.nudged && words(said) > 40) { S.nudged = true; act(async () => { await mic.stop(); const { text, ms } = mic.take(); addYou(text, ms); S.turns.push({ who: 'nora', phase: 'present', text: 'Take your time. Say “I’m done” when you’re ready for questions.' }); paint(); await speak(S.turns.at(-1).text); floor(); }); }
+}
+const floor = () => { paint(); if (meetOn && view === 'call' && S && !thinking && !mic.on) mic.start(); };
+async function shareFace() { const p = await fget('portrait'), blob = p?.blob || await (await fetch(NORA.src)).blob();
+  const image = await new Promise(ok => { const f = new FileReader(); f.onload = () => ok(f.result.split(',')[1]); f.readAsDataURL(blob); }); await post('/api/meet/scene', { image, pts: p?.pts || NORA.pts }); }
+function leaveMeet() { if (!meetOn) return; meetOn = false; pulse?.terminate(); pulse = null; }
+async function meetSetup() {
+  const code = v => v.trim().match(/(?:meet\.google\.com\/)?([a-z]{3}-?[a-z]{4}-?[a-z]{3})(?:[/?#]|$)/i)?.[1].toLowerCase().replace(/-/g, '').replace(/^(...)(....)(...)$/, '$1-$2-$3');
+  dlg.oncancel = null; let live = true; dlg.innerHTML = '<div class="form"><h2>Bring Nora into Google Meet</h2><div id="ms"></div><div class="row between"><button class="link" id="mx">Cancel</button><button class="btn" id="mn"></button></div></div>'; dlg.showModal();
+  $('#mx').onclick = () => dlg.close(); dlg.addEventListener('close', () => live = false, { once: true });
+  const box = $('#ms'), btn = $('#mn'), has = await ext({ ping: 1 }); if (!live) return;
+  if (!has || !has.incognito) {
+    box.innerHTML = has ? `<p>Almost there. Nora joins as a guest from an Incognito window, so allow the extension there.</p><ol class="howto"><li>Open <b>chrome://extensions</b> and choose Details on “Nora for Google Meet”.</li><li>Turn on <b>Allow in Incognito</b>.</li></ol>`
+      : `<p>Add the extension to Chrome. You only do this once.</p><ol class="howto"><li>Open <b>chrome://extensions</b> and turn on <b>Developer mode</b>, top right.</li><li>Choose <b>Load unpacked</b> and pick the <b>interview-coach</b> folder.</li><li>Choose Details on “Nora for Google Meet” and turn on <b>Allow in Incognito</b>.</li></ol>`;
+    btn.textContent = 'Check again'; btn.onclick = () => { live = false; dlg.close(); meetSetup(); }; return;
+  }
+  box.innerHTML = `<p>Start your meeting in Google Meet first, then paste its link.</p><label class="lab" for="ml" style="margin-top:16px">Meeting link</label><input type="text" id="ml" placeholder="meet.google.com/abc-defg-hij" autocomplete="off"><p class="soft sm" id="me" role="status" style="margin-top:8px">Use headphones if you can, so she only hears you.</p>`;
+  btn.textContent = 'Open her window'; $('#ml').focus();
+  btn.onclick = async () => {
+    const c = code($('#ml').value); if (!c) { $('#me').textContent = 'That doesn’t look like a Meet link. It ends in something like abc-defg-hij.'; return $('#ml').focus(); }
+    btn.disabled = true;
+    try { (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach(t => t.stop()); } catch { btn.disabled = false; $('#me').textContent = 'Allow the microphone for this page. It’s how Nora hears you.'; return; }
+    try { await shareFace(); } catch { btn.disabled = false; $('#me').textContent = 'Couldn’t reach the coach on this computer. Restart it and try again.'; return; }
+    const o = await ext({ open: `https://meet.google.com/${c}?nora=1` }); btn.disabled = false; if (!o?.ok) { $('#me').textContent = 'Her window didn’t open. Check the extension is on, then try again.'; return; }
+    box.innerHTML = `<ol class="howto"><li>In her window, type the name <b>Nora (AI)</b> and choose <b>Ask to join</b>.</li><li>In your own Meet window, <b>admit</b> her.</li><li>Come back here and start. Then go to your Meet and just talk.</li></ol><p class="soft sm">Leave her window and this tab open. Present your slides in Meet as usual. When you’re finished, say “I’m done”.</p><p id="mw" role="status" style="margin-top:12px"></p>`;
+    btn.textContent = 'She’s in, start'; btn.onclick = async () => { try { if (!(await (await fetch('/api/meet/status')).json()).here) throw 0; } catch { $('#mw').textContent = 'Her window isn’t connected yet. Give it a few seconds, or reload it.'; return; }
+      meetOn = true; dlg.close(); pulse = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),300)']))); pulse.onmessage = listenTurns; start(); };
+  };
+}
+
 /* ---------- face and voice ---------- */
 const face = new Portrait($('#face'));
 async function loadFace() { const p = await fget('portrait'); try { if (p) return await face.load(URL.createObjectURL(p.blob), p.pts); } catch {} await face.load(NORA.src, NORA.pts); }
-const status = (mode, text = '') => { face.mode = mode; stage.dataset.mode = mode; $('#status').textContent = text; };
+const status = (mode, text = '') => { if (meetOn && mode !== stage.dataset.mode && mode !== 'speaking') post('/api/meet/mode', { mode }).catch(() => {}); face.mode = mode; stage.dataset.mode = mode; $('#status').textContent = text; };
 let speakId = 0, stopSpeak = () => {};
 /* Resolves when the words are spoken, skipped or shown long enough to read */
 async function speak(text) {
   stopSpeak(); const me = ++speakId; let off = [];
   const finish = ms => { off.forEach(f => f()); if (me === speakId) { face.end(ms); status('idle'); stopSpeak = () => {}; } };
+  if (meetOn) {
+    status('thinking'); let iv; stopSpeak = () => { clearInterval(iv); post('/api/meet/stop', {}); finish(0); };
+    try { const { id, ms } = await post('/api/meet/say', { text, rate: +set.rate }); if (me !== speakId) return;
+      const t0 = performance.now(); face.begin(text); face.msPer = ms / Math.max(1, face.tr.len); status('speaking'); iv = setInterval(() => face.seek(performance.now() - t0), 100);
+      const d = await post('/api/meet/wait', { id, ms }); clearInterval(iv); finish(0); if (!d.ok && me === speakId && view) toast('Nora’s voice didn’t come through. Click once inside her Meet window.');
+      await new Promise(r => setTimeout(r, 700)); /* let the call catch up so the mic doesn't hear her */ }
+    catch (e) { clearInterval(iv); finish(0); toast(e.status === 409 ? 'Nora isn’t in the Meet window. Reopen it, then unmute here to carry on.' : 'This computer couldn’t make her voice. Her words are in the captions here.'); }
+    return;
+  }
   if (!set.mute && tts) {
     status('thinking');
     const begin = () => { if (me === speakId && !face.live) { face.begin(text); status('speaking'); } };
@@ -94,7 +145,7 @@ if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => fillVoices()
 const mic = {
   on: false, buf: '', part: '', ms: 0, t0: 0, sr: null, ui() {}, ended() {},
   get can() { return !!(dict || window.SpeechRecognition || window.webkitSpeechRecognition) && !this.dead; },
-  begun() { this.on = true; this.t0 = performance.now(); this.ui(); },
+  begun() { this.on = true; this.last = performance.now(); this.t0 = performance.now(); this.ui(); },
   halt(reason) { if (!this.on) return; this.on = false; this.ms += performance.now() - this.t0; this.part = ''; this.ui(); if (reason) this.ended(reason); },
   /* must run directly inside a click or key press */
   start() {
@@ -106,7 +157,7 @@ const mic = {
         else if (e.code !== 'stopped' && e.code !== 'dismissed') toast('The mic didn’t start. Tap it again.'); this.ui(); }); }
     const R = window.SpeechRecognition || window.webkitSpeechRecognition; if (!R) return;
     const r = this.sr = new R(); r.continuous = r.interimResults = true; r.lang = navigator.language?.startsWith('en') ? navigator.language : 'en-US';
-    r.onresult = e => { let p = ''; for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript; if (e.results[i].isFinal) this.final(' ' + t.trim()); else p += t; } this.part = p; this.ui(); };
+    r.onresult = e => { this.last = performance.now(); let p = ''; for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript; if (e.results[i].isFinal) this.final(' ' + t.trim()); else p += t; } this.part = p; this.ui(); };
     r.onerror = e => { if (['not-allowed', 'audio-capture', 'service-not-allowed'].includes(e.error)) { this.dead = true; this.halt(); toast('Voice input isn’t available here. Type your answers instead.'); this.ui(); } };
     r.onend = () => { this.srEnd?.(); if (this.on && this.sr === r) try { r.start(); } catch { this.halt('upstream_error'); } };
     try { r.start(); this.begun(); } catch { toast('The mic didn’t start. Tap it again.'); }
@@ -135,7 +186,7 @@ const I = { mic: svg(MIC), micOff: svg(MIC + OFF), cam: svg(CAM), camOff: svg(CA
 let S = null, view = '';           /* S: the live interview, plain JSON */
 function nav() {
   if (S && !S.done) return;
-  const h = location.hash.slice(1); if (h === 'app') { app.tabIndex = -1; return app.focus(); } stopSpeak(); if (mic.on) mic.stop().then(() => mic.take());
+  const h = location.hash.slice(1); if (h === 'app') { app.tabIndex = -1; return app.focus(); } if (!fresh) stopSpeak(); if (mic.on) mic.stop().then(() => mic.take());
   mic.ended = () => {}; mic.heard = null;
   if (h === 'progress') progress(); else if (docs[h]?.report) report(h); else practice();
   $$('nav a').forEach(a => a.toggleAttribute('aria-current', a.hash === '#' + (view === 'practice' ? 'practice' : 'progress')));
@@ -148,7 +199,7 @@ const seat = (sel, cls) => { stage.className = 'stage ' + cls + (set.view === 'v
 /* ---------- practice ---------- */
 const opts = (name, list) => `<div class="opts">${list.map(([v, l]) => `<label><input type="radio" name="${name}" value="${esc(v)}" ${String(set[name]) === String(v) ? 'checked' : ''}><span>${esc(l)}</span></label>`).join('')}</div>`;
 function practice() {
-  view = 'practice'; $('#bar').hidden = false;
+  leaveMeet(); view = 'practice'; $('#bar').hidden = false;
   const draft = ls.get('draft'), last = sessions().at(-1);
   app.innerHTML = `${draft?.turns?.some(t => t.who === 'you') ? `<div class="banner row between"><p><b>Unfinished interview</b> on ${esc(draft.caseTitle)}, ${mmss(draft.used)} in.</p><div class="row"><button class="btn sml" id="d-go">Resume</button><button class="btn alt sml" id="d-score">Score it</button><button class="link" id="d-no">Discard</button></div></div>` : ''}
   <div class="home"><div class="left"><div id="seat"></div>
@@ -162,12 +213,13 @@ function practice() {
     <fieldset><legend>How long?</legend>${opts('len', [[10, '10 min'], [20, '20 min'], [30, '30 min']])}</fieldset>
     <div><label class="lab" for="role">Role you’re going for</label><input type="text" id="role" value="${esc(set.role)}" maxlength="140"></div>
     <details ${set.jd ? 'open' : ''}><summary>Add the job description</summary><label class="lab sm" for="jd">Paste it here and she’ll interview against it</label><textarea id="jd">${esc(set.jd)}</textarea></details>
-    <button class="btn" id="start" type="submit">Start interview</button>
+    <button class="btn" id="start" type="submit">Start interview</button>${window.claude ? '' : '<button class="btn alt" id="meet-b" type="button">Use Google Meet</button>'}
   </form></div>`;
   seat('#seat', 'preview'); status('idle');
   $$('.setup input[type=radio]').forEach(i => i.onchange = () => { set[i.name] = i.name === 'len' ? +i.value : i.value; saveSet(); });
   $('#role').oninput = e => { set.role = e.target.value; saveSet(); }; $('#jd').oninput = e => { set.jd = e.target.value; saveSet(); };
   $$('[data-edit]').forEach(b => b.onclick = () => editCase(b.dataset.edit)); $('#portrait').onclick = editPortrait;
+  if ($('#meet-b')) $('#meet-b').onclick = meetSetup;
   $('.setup').onsubmit = e => { e.preventDefault(); start(); };
   if ($('#d-go')) { $('#d-go').onclick = () => { S = draft; call(true); }; $('#d-score').onclick = () => { S = draft; finish(); }; $('#d-no').onclick = () => { ls.set('draft', null); practice(); }; }
 }
@@ -260,7 +312,7 @@ async function call(resumed) {
   if (!mic.can) panel(true);
   paint(); saveDraft();
   const last = S.turns.filter(t => t.who === 'nora').at(-1);
-  if (resumed && S.turns.at(-1).who === 'you' && S.phase !== 'present') next(); else { await speak(last.text); paint(); }
+  if (resumed && S.turns.at(-1).who === 'you' && S.phase !== 'present') next(); else { await speak(last.text); floor(); }
 }
 async function slide(d) { if (!pdf) return; slideN = Math.min(pdf.numPages, Math.max(1, slideN + d)); const n = slideN, c = await pageCanvas(pdf, n, 1920, 1080); if (n !== slideN || !$('#slide')) return; $('#slide').replaceChildren(c); $('#s-n').textContent = `${n} of ${pdf.numPages}`; $('#s-p').disabled = n === 1; $('#s-x').disabled = n === pdf.numPages; }
 function paint() {
@@ -272,9 +324,9 @@ function paint() {
   if (mic.on) status('listening'); else if (thinking) status('thinking'); else if (stage.dataset.mode === 'listening') status('idle');
   /* captions: whoever has the floor, then what to do next */
   const who = $('#who'), cap = $('#cap'), tip = t => { who.className = 'tip-line'; who.textContent = t; };
-  if (mic.on) { who.className = ''; who.textContent = 'You'; const said = (mic.buf.trim() + ' ' + mic.part).trim(); cap.textContent = said.slice(-190) || 'Go ahead, she’s listening.'; if (!present) { const i = document.createElement('small'); i.textContent = 'Mute when you’ve finished answering.'; cap.append(i); } }
+  if (mic.on) { who.className = ''; who.textContent = 'You'; const said = (mic.buf.trim() + ' ' + mic.part).trim(); cap.textContent = said.slice(-190) || 'Go ahead, she’s listening.'; if (!present) { const i = document.createElement('small'); i.textContent = meetOn ? 'She’ll answer when you pause.' : 'Mute when you’ve finished answering.'; cap.append(i); } else if (meetOn) { const i = document.createElement('small'); i.textContent = 'Say “I’m done” when you want her questions.'; cap.append(i); } }
   else if (thinking) { who.className = ''; who.textContent = 'Nora Ellis'; cap.innerHTML = '<span class="dots" role="status" aria-label="Nora is thinking"><i></i><i></i><i></i></span>'; }
-  else { who.className = ''; who.textContent = 'Nora Ellis'; cap.textContent = nora.text; const i = document.createElement('small'); i.textContent = !mic.can ? 'Type your answer in the messages panel.' : present ? begun ? 'You’re muted. Unmute to carry on presenting.' : 'Unmute or press Space to start presenting.' : 'Unmute or press Space to answer.'; cap.append(i); }
+  else { who.className = ''; who.textContent = 'Nora Ellis'; cap.textContent = nora.text; const i = document.createElement('small'); i.textContent = meetOn ? (S.phase === 'present' && begun ? 'Carry on when she’s finished.' : 'Talk in your Meet when she’s finished.') : !mic.can ? 'Type your answer in the messages panel.' : present ? begun ? 'You’re muted. Unmute to carry on presenting.' : 'Unmute or press Space to start presenting.' : 'Unmute or press Space to answer.'; cap.append(i); }
   const a = $('#acts'), want = thinking?.failed ? 'retry' : present && (begun || mic.buf.trim()) ? 'done' : '';
   if (a.dataset.w !== want) { a.dataset.w = want; a.innerHTML = want === 'done' ? '<button class="btn sml">I’m done presenting</button>' : want === 'retry' ? '<button class="btn sml">Try again</button>' : ''; if (want) $('button', a).onclick = want === 'done' ? donePresenting : () => next(); }
   const log = $('#log'); if (log.childElementCount !== S.turns.length) { log.innerHTML = S.turns.map(t => `<li><b>${t.who === 'nora' ? 'Nora Ellis' : 'You'}</b><p>${esc(t.text)}</p></li>`).join(''); log.scrollTop = log.scrollHeight; }
@@ -324,7 +376,7 @@ async function maybeCut() {
   try { const talk = S.turns.map(t => `${t.who === 'nora' ? 'Nora' : 'Candidate'}: ${t.text}`).join('\n') + '\nCandidate: ' + mic.buf;
     const r = await ask(Prompts.interrupt(S, talk), {}, true);
     if (r?.interrupt === true && r.say && S === me && S.phase === 'present' && mic.on) {
-      await mic.stop(); if (S !== me || S.phase !== 'present') return; const { text, ms } = mic.take(); addYou(text, ms); S.cuts++; S.turns.push({ who: 'nora', phase: 'present', text: String(r.say).slice(0, 600) }); saveDraft(); paint(); await speak(S.turns.at(-1).text); paint(); }
+      await mic.stop(); if (S !== me || S.phase !== 'present') return; const { text, ms } = mic.take(); addYou(text, ms); S.cuts++; S.turns.push({ who: 'nora', phase: 'present', text: String(r.say).slice(0, 600) }); saveDraft(); paint(); await speak(S.turns.at(-1).text); floor(); }
   } catch (e) { if (['not_granted', 'sampling_disabled', 'no_claude'].includes(e.code)) toast(errText(e)); } finally { checking = false; }
 }
 
@@ -339,7 +391,7 @@ async function next() {
     if (S !== me) return;
     if (step === 'close') S.phase = 'close'; else if (step !== 'bye') S.q++;
     S.turns.push({ who: 'nora', phase: S.phase, text: say }); thinking = null; saveDraft(); paint(); await speak(say); 
-    if (S !== me) return; if (step === 'bye') finish(); else paint();
+    if (S !== me) return; if (step === 'bye') finish(); else floor();
   } catch (e) { if (S !== me || e.code === 'cancelled') return; thinking = { failed: true }; status('idle'); paint(); $('#cap').textContent = errText(e); $('#caps').hidden = false; thinking = null; const a = $('#acts'); a.dataset.w = 'retry'; }
 }
 async function endCall() {
@@ -374,6 +426,7 @@ async function finish() {
   const m = measure(S.turns); mic.ui = () => {}; mic.heard = null;
   app.innerHTML = `<div class="top" style="margin-top:4vh"><div id="seat"></div><div style="display:grid;gap:20px"><h1>Nora is writing up your feedback</h1><p class="soft" id="w" role="status">This usually takes a minute or two.</p><div class="load" aria-hidden="true"></div><div class="stats">${statHtml(m)}</div><div class="row" id="wa"></div></div></div>`;
   seat('#seat', 'mini'); status('thinking', 'Coach');
+  if (meetOn) speak('Give me a minute to write up my notes, then I’ll take you through how it went.').then(() => { if (view === 'scoring') status('thinking', 'Coach'); });
   const past = sessions().slice(-4).map(s => `${day(s.at)}, ${s.caseTitle}: ${s.report.overall}/100. ${RUBRIC.map(r => r[0] + ' ' + (s.report.scores[r[0]]?.score ?? 'n/a')).join(', ')}. Told to work on: ${s.report.improvements.map(i => i.title).join('; ')}. Drill: ${s.report.drill}`).join('\n');
   try {
     const raw = await ask(Prompts.report(S, script(S.turns), JSON.stringify(m), past), { modelTier: 'complex' }, true);
@@ -410,7 +463,7 @@ function report(id) {
       const { _local, ...doc } = docs[id]; await put(id, { ...doc, chat: [...chat, { who: 'nora', text: say }] }); coachBusy = false; if (rid !== id || view !== 'report') return; draw(); mic.ui(); status('idle'); await speak(say); }
     catch (e) { coachBusy = false; docs[id] = { ...docs[id], chat: chat.slice(0, -1) }; if (rid !== id || view !== 'report') return; draw(); $('#cq').value = text; status('idle'); mic.ui(); toast(errText(e)); } };
   $('.say').onsubmit = e => { e.preventDefault(); const t = $('#cq').value.trim(); $('#cq').value = ''; sendCoach(t); };
-  if (fresh === id) { fresh = null; h.click(); }
+  if (fresh === id) { fresh = null; h.textContent = 'Stop'; speak(r.spoken).then(() => { if (h.isConnected) h.textContent = 'Hear it from Nora'; }); }
 }
 let sendCoach = () => {};
 async function coachMic() { if (coachBusy) return; if (!mic.on) return mic.start(); await mic.stop(); sendCoach(mic.take().text); }

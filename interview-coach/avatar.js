@@ -93,8 +93,9 @@ void main(){
   }
 
   class Portrait {
-    constructor(canvas) {
-      this.cv = canvas; this.mode = 'idle'; this.msPer = 78;
+    /* fixed {w,h}: draw at that size, only when asked */
+    constructor(canvas, fixed) {
+      this.cv = canvas; this.fixed = fixed; this.mode = 'idle'; this.msPer = 78;
       this.o = 0; this.w = 0; this.br = 0; this.nextBlink = 1500; this.bl = 0; this.nod = 0;
       const gl = this.gl = canvas.getContext('webgl', { premultipliedAlpha: false, preserveDrawingBuffer: false });
       this.still = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -110,11 +111,12 @@ void main(){
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
       this.u = n => gl.getUniformLocation(pr, n);
       this.loc = {}; for (const n of ['asp','fit','eL','eR','mL','mR','open_','wide','blink','brow','roll','sway']) this.loc[n] = this.u(n);
+      if (fixed) return;
       const loop = now => { requestAnimationFrame(loop); if (this.img && canvas.offsetParent) this.draw(now); };
       requestAnimationFrame(loop);
     }
     async load(src, pts) {
-      const im = new Image(); im.src = src; await im.decode();
+      let im = src; if (typeof src === 'string') { im = new Image(); im.src = src; await im.decode(); }
       const max = 2048, k = Math.min(1, max / Math.max(im.width, im.height));
       const c = document.createElement('canvas'); c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
       c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
@@ -141,7 +143,7 @@ void main(){
     }
     draw(now) {
       const gl = this.gl, cv = this.cv, dpr = Math.min(2, devicePixelRatio || 1);
-      const W = Math.round(cv.clientWidth * dpr), H = Math.round(cv.clientHeight * dpr);
+      const W = this.fixed?.w || Math.round(cv.clientWidth * dpr), H = this.fixed?.h || Math.round(cv.clientHeight * dpr);
       if (!W || !H) return; if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
       const dt = Math.min(60, now - (this.last || now)); this.last = now;
       const ease = (c, t, ms) => c + (t - c) * (1 - Math.exp(-dt / ms));
