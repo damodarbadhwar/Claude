@@ -5,6 +5,7 @@ const call = async (path, body) => { const r = await fetch(HOST + path, body ? {
 chrome.runtime.onMessage.addListener((m, from, reply) => {
   if (m.poll) call('/api/meet/poll' + (m.hello ? '?hello=1' : '')).then(reply, () => reply(null));
   else if (m.done) call('/api/meet/done', m.done).then(reply, () => reply(null));
+  else if (m.state) call('/api/meet/state', m.state).then(reply, () => reply(null));
   else if (m.hush) { chrome.tabs.update(from.tab.id, { muted: true }).then(() => reply(true), () => reply(false)); } // so you don't hear yourself back
   else return false;
   return true;

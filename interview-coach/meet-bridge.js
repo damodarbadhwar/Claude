@@ -5,6 +5,13 @@
   const send = m => chrome.runtime.sendMessage(m).catch(() => null);
   send({ hush: 1 });
   addEventListener('message', e => { if (e.source === window && e.origin === location.origin && e.data?.noraDone) send({ done: e.data.noraDone }); });
+  /* in the call: Meet's connection is up and its leave button is there (an icon name, so any language) */
+  let linked = false, told = null, since = 0;
+  addEventListener('message', e => { if (e.source === window && e.origin === location.origin && 'noraLinked' in (e.data || {})) linked = e.data.noraLinked; });
+  setInterval(async () => {
+    const inCall = linked && [...document.querySelectorAll('i,span')].some(x => x.textContent.trim() === 'call_end');
+    if (inCall !== told || Date.now() - since > 5000) { since = Date.now(); if (await send({ state: { inCall } })) told = inCall; }
+  }, 1000);
   const go = async () => {
     for (let hello = true, misses = 0; misses < 400;) {
       const list = await send({ poll: 1, hello });

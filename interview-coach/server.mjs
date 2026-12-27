@@ -6,7 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { natural, startVoice, voice } from './voice.mjs';
+import { ears, listen, natural, startVoice, voice } from './voice.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url)), PORT = +process.env.PORT || 4321, WIN = process.platform === 'win32';
 const FILES = { '/': 'index.html', ...Object.fromEntries(['index.html', 'style.css', 'app.js', 'avatar.js', 'prompts.js', 'pdf.min.js', 'pdf.worker.min.js', 'nora.jpg', 'ben.jpg', 'ananya.jpg', 'arjun.jpg'].map(f => ['/' + f, f])) };
@@ -67,13 +67,14 @@ async function meetApi(url, q, r, body) {
   const ext = q.headers.origin === EXT, app = ORIGINS.includes(q.headers.origin);
   if (url === '/api/meet/poll' && q.method === 'GET') { /* only the extension can read this: browsers block other sites from reading it */
     if ((q.headers.origin && !ext) || q.headers['sec-fetch-site'] === 'cross-site') return [403, {}];
-    if (q.url.includes('hello')) { meet.q = meet.scene ? [meet.scene] : []; for (const f of meet.done.values()) f({ ok: false, ms: 0 }); }
+    if (q.url.includes('hello')) { meet.inCall = false; meet.q = meet.scene ? [meet.scene] : []; for (const f of meet.done.values()) f({ ok: false, ms: 0 }); }
     meet.wait?.(); if (!meet.q.length) await new Promise(ok => { const t = setTimeout(ok, 20000), end = () => { clearTimeout(t); ok(); }; meet.wait = end; r.on('close', end); });
     meet.wait = null; meet.seen = Date.now(); return r.destroyed ? null : [200, meet.q.splice(0)];
   }
-  if (url === '/api/meet/status' && q.method === 'GET') return [200, { here: here() }];
+  if (url === '/api/meet/status' && q.method === 'GET') return [200, { here: here(), inCall: here() && meet.inCall }];
   if (q.method !== 'POST') return [404, {}];
   if (url === '/api/meet/done') { if (!ext) return [403, {}]; meet.done.get(body.id)?.(body); return [200, {}]; }
+  if (url === '/api/meet/state') { if (!ext) return [403, {}]; meet.inCall = !!body.inCall; return [200, {}]; }
   if (!app) return [403, {}];
   if (url === '/api/meet/scene') { meet.scene = { type: 'scene', image: String(body.image), pts: body.pts, mood: body.mood }; if (here()) push(meet.scene); return [200, {}]; }
   if (url === '/api/meet/mode') { if (here()) push({ type: 'mode', mode: String(body.mode) }); return [200, {}]; }
@@ -101,7 +102,12 @@ http.createServer(async (q, r) => {
     catch (e) { if (!ctl.signal.aborted) send(500, { code: ['login', 'rate_limited'].includes(e.code) ? e.code : 'upstream_error' }); }
     return;
   }
-  if (q.method === 'GET' && url === '/api/voice') return send(200, voice);
+  if (q.method === 'GET' && url === '/api/voice') return send(200, { ...voice, ears });
+  if (q.method === 'POST' && url === '/api/hear') { /* raw 16-bit, 16 kHz mic audio in, words out */
+    if (!ORIGINS.includes(q.headers.origin)) return send(403, {});
+    try { const parts = []; let n = 0; for await (const c of q) { if ((n += c.length) > 4e6) return send(413, {}); parts.push(c); } const all = Buffer.concat(parts), a = await listen(new Uint8Array(all), q.url.includes('reset'), q.url.includes('flush')); send(200, { talking: a.talking, lines: a.lines }); }
+    catch (e) { console.error('Listening:', e.message); send(503, {}); } return;
+  }
   if (q.method === 'POST' && url === '/api/voice') {
     if (!ORIGINS.includes(q.headers.origin)) return send(403, {});
     try { const parts = []; let n = 0; for await (const c of q) { if ((n += c.length) > 2e4) return send(413, {}); parts.push(c); } const b = JSON.parse(Buffer.concat(parts));

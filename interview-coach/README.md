@@ -24,7 +24,7 @@ One-time setup in Chrome:
 3. Open Details on "Interview coach for Google Meet" and turn on Allow in Incognito.
 
 Each time: start your meeting, choose Use Google Meet in the coach, paste the link, then admit "Nora (AI)".
-Say "I'm done" when you finish presenting. After that she answers when you pause.
+The interviewer says hello by themselves once they are in. Ask them things while you present, and say "I'm done" when you want their questions.
 
 - Nora hears you through this computer's mic in the coach tab, not through Meet. Muting yourself in Meet does not mute you to her.
 - Keep the coach tab and her window open. Headphones stop her hearing the room.
@@ -41,5 +41,6 @@ Say "I'm done" when you finish presenting. After that she answers when you pause
 
 ## Voice
 
-The first start downloads a natural voice (Kokoro, open source, about 350 MB) into `voice/`. It then runs on this computer: no account, cost or cloud. Until it is ready, or if it can't load, the computer's built-in voice is used.
+The first start downloads a natural voice (Kokoro, open source, about 350 MB) and a listening model (Parakeet, about 480 MB) into `voice/`. They then run on this computer: no account, cost or cloud. Until the voice is ready, or if it can't load, the computer's built-in voice is used. The listening model is used in Google Meet mode.
+In Meet, the label on the interviewer's video shows whether they are listening, thinking or speaking, and turns red if their window needs a click or an unmute.
 Pick a voice per interviewer and press Listen to try it. The voices marked "Hindi speaker" are Hindi voices speaking English, so the accent is approximate.

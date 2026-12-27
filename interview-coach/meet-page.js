@@ -11,13 +11,15 @@
   const face = new Portrait(gl, { w: W, h: H });
   const ctx = new AudioContext(), voice = ctx.createMediaStreamDestination(), video = out.captureStream(FPS);
 
-  let last = 0, cost = 0, ended = 0; // rest at least twice as long as a frame took, so a slow computer stays responsive
+  let playing = null, mine = null, last = 0, cost = 0, ended = 0; // rest at least twice as long as a frame took, so a slow computer stays responsive
   const frame = () => {
     const now = performance.now(); if (now - last < 1000 / FPS - 6 || now - ended < cost * 2) return; last = now;
     if (playing) face.seek((ctx.currentTime - playing.t0) * 1000);
     if (face.img) { face.draw(now); g.drawImage(gl, 0, 0); } else { g.fillStyle = '#3c4043'; g.fillRect(0, 0, W, H); }
-    g.fillStyle = '#000a'; g.beginPath(); g.roundRect(28, 28, 186, 48, 24); g.fill();
-    g.fillStyle = '#fff'; g.font = '600 23px system-ui,sans-serif'; g.textBaseline = 'middle'; g.fillText('AI interviewer', 46, 53);
+    const stuck = ctx.state !== 'running' ? 'Click once in my window so I can talk' : playing && mine && !mine.enabled ? 'I’m muted. Unmute me in my window' : '';
+    const note = stuck || 'AI interviewer' + ({ listening: ', listening', thinking: ', thinking', speaking: ', speaking' }[playing ? 'speaking' : face.mode] || '');
+    g.font = '600 23px system-ui,sans-serif'; g.fillStyle = stuck ? '#b3261e' : '#000a'; g.beginPath(); g.roundRect(28, 28, g.measureText(note).width + 36, 48, 24); g.fill();
+    g.fillStyle = '#fff'; g.textBaseline = 'middle'; g.fillText(note, 46, 53);
     ended = performance.now(); cost = ended - now;
   };
   // The audio clock keeps drawing when this window is covered; browsers pause ordinary timers there
@@ -35,17 +37,21 @@
   };
   md.getUserMedia = async c => {
     ctx.resume(); const s = new MediaStream();
-    if (c?.audio) s.addTrack(dress(voice.stream.getAudioTracks()[0], MIC, {}));
+    if (c?.audio) s.addTrack(mine = dress(voice.stream.getAudioTracks()[0], MIC, {}));
     if (c?.video) s.addTrack(dress(video.getVideoTracks()[0], CAM, { width: W, height: H, frameRate: FPS, aspectRatio: W / H }));
     return s;
   };
+  /* notice when Meet's own connection is up, which only happens once she has been let in */
+  const Peer = window.RTCPeerConnection, peers = [];
+  window.RTCPeerConnection = class extends Peer { constructor(...a) { super(...a); peers.push(this); } };
+  setInterval(() => postMessage({ noraLinked: peers.some(p => p.connectionState === 'connected') }, location.origin), 1000);
   const listDevices = md.enumerateDevices.bind(md);
   md.enumerateDevices = async () => [...[MIC, CAM].map(d => ({ ...d, toJSON: () => d })), ...(await listDevices()).filter(d => d.kind === 'audiooutput')];
   const query = navigator.permissions.query.bind(navigator.permissions);
   navigator.permissions.query = async d => ['camera', 'microphone'].includes(d?.name) ? Object.assign(new EventTarget(), { name: d.name, state: 'granted', status: 'granted', onchange: null }) : query(d);
 
   const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-  let playing = null;
+  
   const tell = (id, ms, ok) => postMessage({ noraDone: { id, ms, ok } }, location.origin);
   const halt = () => { if (!playing) return; const p = playing; playing = null; p.src.onended = null; try { p.src.stop(); } catch {} face.end(0); tell(p.id, 0, true); };
   addEventListener('message', async e => {

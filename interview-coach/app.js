@@ -60,19 +60,36 @@ const EXT = 'klgpimhknopmgljiidcgpcainlfmlajc'; let meetOn = false, pulse;
 const post = async (u, b) => { const r = await fetch(u, { method: 'POST', body: JSON.stringify(b) }); if (!r.ok) throw { status: r.status }; return r.json(); };
 const ext = m => new Promise(ok => { try { if (!window.chrome?.runtime?.sendMessage) return ok(null); chrome.runtime.sendMessage(EXT, m, a => { void chrome.runtime.lastError; ok(a || null); }); } catch { ok(null); } });
 const DONE = /\b(that(?:['’]s| is) (?:it|the end|all|everything|my (?:case study|presentation))|i(?:['’]m| am) (?:done|finished)|end of (?:my|the) (?:presentation|case study)|(?:happy to take|do you have|any) (?:any )?questions)\b[^\p{L}]*(?:\p{L}+[^\p{L}]*){0,4}$/iu;
-/* hands-free turns: she answers after you pause */
+/* did they just speak to the interviewer? */
+const ASKED = t => { const last = t.trim().split(/(?<=[.!?])\s+/).slice(-2).join(' '); return words(t) < 8 && /\b(hi|hello|hey|hear me|there|good (?:morning|afternoon|evening))\b/i.test(t) || new RegExp(`\\b${A.name}\\b`, 'i').test(last) || /\b(can|could|do|did|are|is|would|should|shall|may|what|how|why|which|where|when|does|have)\b[^.!?]*\b(you|your|i|we start|that make sense|that clear)\b[^.!]*\??$/i.test(last) && (/\?\s*$/.test(last) || !/[.!]\s*$/.test(last)); };
+/* hands-free turns: she answers when you pause, and notices when you ask her something */
 function listenTurns() {
-  if (!meetOn || view !== 'call' || !S || !mic.on || thinking || checking || mic.turning) return;
-  const gap = performance.now() - mic.last, said = mic.buf.trim();
+  if (!meetOn || view !== 'call' || !S || !mic.on || mic.talking || thinking || checking || mic.turning) return;
+  const gap = performance.now() - mic.last, said = (mic.buf + ' ' + mic.part).trim(), n = words(said); if (!n) return;
   const act = async f => { mic.turning = true; try { await f(); } finally { mic.turning = false; } };
-  if (S.phase !== 'present') { if (said && !mic.part && gap > moodOf(S).gap) act(toggleMic); return; }
-  if (gap > 1800 && DONE.test(said)) return act(donePresenting);
-  if (gap > 15000 && !S.nudged && words(said) > 40) { S.nudged = true; act(async () => { await mic.stop(); const { text, ms } = mic.take(); addYou(text, ms); S.turns.push({ who: 'nora', phase: 'present', text: 'Take your time. Say “I’m done” when you’re ready for questions.' }); paint(); await speak(S.turns.at(-1).text); floor(); }); }
+  if (S.phase !== 'present') { if (gap > moodOf(S).gap) act(toggleMic); return; }
+  if (gap > 1200 && DONE.test(said)) return act(donePresenting);
+  if (n !== mic.weighed && (gap > 4500 || (gap > 1100 && ASKED(said.slice(-400))))) return weigh(said, n);
+  if (gap > 14000 && n !== S.nudged) { S.nudged = n; act(() => chime('Take your time. Say “I’m done” when you want my questions.')); }
 }
+/* say something while they keep the floor */
+async function chime(text) { await mic.stop(); const { text: said, ms } = mic.take(); mic.weighed = 0; addYou(said, ms); S.turns.push({ who: 'nora', phase: S.phase, text }); saveDraft(); paint(); await speak(text); floor(); }
+async function weigh(said, n) {
+  const me = S; checking = true; mic.weighed = n; status('thinking');
+  try {
+    const r = await ask(Prompts.floor(S, script(S.turns), said), { modelTier: 'quick' }, true);
+    if (S !== me || view !== 'call' || !mic.on) return;
+    if (mic.talking || words((mic.buf + ' ' + mic.part).trim()) !== n) { mic.weighed = 0; return; } /* they carried on, so listen */
+    if (r?.do === 'questions') { mic.turning = true; await donePresenting(); }
+    else if (r?.do === 'answer' && r.say) { mic.turning = true; await chime(String(r.say).replace(/[*_#`]/g, '').slice(0, 500)); }
+  } catch (e) { if (['no_claude', 'login', 'rate_limited'].includes(e.code)) toast(errText(e)); } finally { checking = false; mic.turning = false; if (S === me && mic.on) status('listening'); }
+}
+/* a quick human noise while she thinks, so you know she heard you */
+const MURMUR = { Calm: ['Okay.', 'Right, okay.', 'Got it.'], Joyful: ['Oh, nice.', 'Ooh, okay.'], Impatient: ['Okay.', 'Right.'], Rude: ['Hmm.', 'Right.'], Pressure: ['Okay.', 'Hold on.'], Roast: ['Oh boy.', 'Wow. Okay.'] };
 const floor = () => { paint(); if (meetOn && view === 'call' && S && !thinking && !mic.on) mic.start(); };
 async function shareFace() { const p = await fget(picKey()), blob = p?.blob || await (await fetch(A.src)).blob();
   const image = await new Promise(ok => { const f = new FileReader(); f.onload = () => ok(f.result.split(',')[1]); f.readAsDataURL(blob); }); await post('/api/meet/scene', { image, pts: p?.pts || A.pts, mood: moodOf(plan()).face }); }
-function leaveMeet() { if (!meetOn) return; meetOn = false; pulse?.terminate(); pulse = null; }
+function leaveMeet() { if (!meetOn) return; meetOn = false; closeEar(); pulse?.terminate(); pulse = null; }
 async function meetSetup() {
   const code = v => v.trim().match(/(?:meet\.google\.com\/)?([a-z]{3}-?[a-z]{4}-?[a-z]{3})(?:[/?#]|$)/i)?.[1].toLowerCase().replace(/-/g, '').replace(/^(...)(....)(...)$/, '$1-$2-$3');
   dlg.oncancel = null; let live = true; dlg.innerHTML = `<div class="form"><h2>Bring ${A.name} into Google Meet</h2><div id="ms"></div><div class="row between"><button class="link" id="mx">Cancel</button><button class="btn" id="mn"></button></div></div>`; dlg.showModal();
@@ -91,9 +108,13 @@ async function meetSetup() {
     try { (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach(t => t.stop()); } catch { btn.disabled = false; $('#me').textContent = `Allow the microphone for this page. It’s how ${A.name} hears you.`; return; }
     try { await shareFace(); } catch { btn.disabled = false; $('#me').textContent = 'Couldn’t reach the coach on this computer. Restart it and try again.'; return; }
     const o = await ext({ open: `https://meet.google.com/${c}?nora=1` }); btn.disabled = false; if (!o?.ok) { $('#me').textContent = `${A.Her} window didn’t open. Check the extension is on, then try again.`; return; }
-    box.innerHTML = `<ol class="howto"><li>In ${A.her} window, type the name <b>${A.name} (AI)</b> and choose <b>Ask to join</b>.</li><li>In your own Meet window, <b>admit</b> ${A.them}.</li><li>Come back here and start. Then go to your Meet and just talk.</li></ol><p class="soft sm">Leave ${A.her} window and this tab open. Present your slides in Meet as usual. When you’re finished, say “I’m done”.</p><p id="mw" role="status" style="margin-top:12px"></p>`;
-    btn.textContent = `${A.She}’s in, start`; btn.onclick = async () => { try { if (!(await (await fetch('/api/meet/status')).json()).here) throw 0; } catch { $('#mw').textContent = `${A.Her} window isn’t connected yet. Give it a few seconds, or reload it.`; return; }
-      meetOn = true; dlg.close(); pulse = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),300)']))); pulse.onmessage = listenTurns; start(); };
+    box.innerHTML = `<ol class="howto"><li>In ${A.her} window, type the name <b>${A.name} (AI)</b> and choose <b>Ask to join</b>.</li><li>In your own Meet window, <b>admit</b> ${A.them}.</li><li>That’s it. ${A.She} says hello a moment after ${A.she} joins. Just talk in your Meet.</li></ol><p class="soft sm">Leave ${A.her} window and this tab open. Present your slides in Meet as usual. Ask ${A.them} anything along the way, and say “I’m done” when you want ${A.her} questions.</p><p id="mw" role="status" style="margin-top:12px"></p>`;
+    btn.textContent = `${A.She}’s in, start now`; let going = false;
+    const go = () => { if (going) return; going = true; meetOn = true; dlg.close(); pulse = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),300)']))); pulse.onmessage = listenTurns; start(); };
+    const ready = () => { const s = nat.ears?.state; if (['getting', 'loading'].includes(s)) { $('#mw').textContent = s === 'loading' ? 'Warming up the listening model…' : `Getting the listening model, ${nat.ears.pct}%. ${A.She}’ll start once it’s here. This happens once.`; return false; } return true; };
+    (async () => { let seen = 0; while (live && !going) { await new Promise(r => setTimeout(r, 1000)); try { const s = await (await fetch('/api/meet/status')).json(); if (!live || going) return; seen = s.inCall ? seen + 1 : 0; if (ready()) { if (seen >= 2) go(); else $('#mw').textContent = s.here ? `Waiting for ${A.them} to be let in…` : `Connecting to ${A.her} window…`; } } catch {} } })();
+    btn.onclick = async () => { if (!ready()) return; try { if (!(await (await fetch('/api/meet/status')).json()).here) throw 0; } catch { $('#mw').textContent = `${A.Her} window isn’t connected yet. Give it a few seconds, or reload it.`; return; }
+      go(); };
   };
 }
 
@@ -113,7 +134,7 @@ const myVoice = () => set.natBy?.[A.id] || voicesFor()[0][0];
 const sayWav = async b => { const r = await fetch('/api/voice', { method: 'POST', body: JSON.stringify(b) }); if (!r.ok) throw { status: r.status }; return r.arrayBuffer(); };
 /* sentences, with very short ones joined to the next so they keep their rhythm */
 const lines = t => { const out = []; let cur = ''; for (const s of t.split(/(?<=[.!?…]["”’)]*)\s+/)) { cur = cur ? cur + ' ' + s : s; if (cur.length >= (out.length ? 45 : 22)) { out.push(cur); cur = ''; } } if (cur) out.length && cur.length < 22 ? out[out.length - 1] += ' ' + cur : out.push(cur); return out; };
-async function watchVoice() { if (window.claude) return; const was = nat.state; try { nat = await (await fetch('/api/voice')).json(); } catch { nat = { state: 'off' }; } if (view === 'practice') voiceRow(); if (was !== 'ready' && nat.state === 'ready' && $('#voice')) fillVoices(); if (['getting', 'loading'].includes(nat.state)) setTimeout(watchVoice, 2000); }
+async function watchVoice() { if (window.claude) return; const was = nat.state; try { nat = await (await fetch('/api/voice')).json(); } catch { nat = { state: 'off' }; } if (view === 'practice') voiceRow(); if (was !== 'ready' && nat.state === 'ready' && $('#voice')) fillVoices(); if ([nat.state, nat.ears?.state].some(s => ['getting', 'loading'].includes(s))) setTimeout(watchVoice, 2000); }
 function voiceRow() {
   const e = $('#vr'); if (!e) return; const s = nat.state;
   if (s === 'getting' || s === 'loading') return e.innerHTML = `<p class="soft sm" role="status">${s === 'loading' ? 'Warming up the natural voice…' : `Getting the natural voice, ${nat.pct}%. Until then you’ll hear this computer’s built-in one.`}</p>`;
@@ -185,10 +206,29 @@ const sysVoice = () => { const v = enVoices(); return v.find(x => x.name === set
 function fillVoices() { if (nat.state === 'ready' && !tts && $('#voice')) { $('#voice').innerHTML = voicesFor().map(([k, l]) => `<option value="${k}">${l}</option>`).join(''); $('#voice').value = myVoice(); return; } if (tts || !$('#voice')) return; const v = enVoices(), pick = sysVoice(); if (!v.length) return; $('#voice').innerHTML = v.map(x => `<option value="${esc(x.name)}">${esc(x.name)}</option>`).join(''); $('#voice').value = pick.name; }
 if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => fillVoices();
 
+/* ---------- hearing for Google Meet: mic audio goes to the speech model in server.mjs, and works while this tab is in the background ---------- */
+let ear16 = null; const localEar = () => meetOn && nat.ears?.state === 'ready';
+async function openEar() {
+  if (ear16?.stream.active) return; const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  const c = new AudioContext({ sampleRate: 16000 }), code = `registerProcessor('tap', class extends AudioWorkletProcessor { constructor() { super(); this.b = new Int16Array(3200); this.n = 0; } process(i) { const x = i[0][0]; if (x) for (const v of x) { this.b[this.n++] = Math.max(-1, Math.min(1, v)) * 32767; if (this.n === 3200) { this.port.postMessage(this.b.slice()); this.n = 0; } } return true; } });`;
+  await c.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))); await c.resume();
+  const tap = new AudioWorkletNode(c, 'tap'); c.createMediaStreamSource(stream).connect(tap); tap.connect(c.destination);
+  ear16 = { stream, c, left: [], fresh: true, job: null }; tap.port.onmessage = e => { if (!mic.on || !mic.local) return; ear16.left.push(e.data); if (!ear16.job) sendEar(); };
+}
+function closeEar() { ear16?.stream.getTracks().forEach(t => t.stop()); ear16?.c.close(); ear16 = null; }
+async function sendEar(flush) {
+  const e = ear16; if (!e) return; while (e.job) await e.job;
+  const body = new Blob(e.left), q = [e.fresh && 'reset', flush && 'flush'].filter(Boolean).join('&'); e.left = []; e.fresh = false;
+  e.job = (async () => { try { const r = await fetch('/api/hear?' + q, { method: 'POST', body }); if (!r.ok) throw 0; const d = await r.json(); e.bad = 0;
+    if (!flush) mic.talking = d.talking; if (d.talking || d.lines.length) mic.last = performance.now(); for (const l of d.lines) mic.final(' ' + l); if (!d.lines.length && mic.on) mic.ui();
+  } catch { if (++e.bad > 5 || !e.bad) { e.bad = 0; toast('Lost the connection to the listening model. Restart the coach in Terminal.'); } } })();
+  await e.job; e.job = null; if (!flush && e.left.length && mic.on) sendEar();
+}
+
 /* ---------- microphone: Claude dictation first, browser speech as backup ---------- */
 const mic = {
   on: false, buf: '', part: '', ms: 0, t0: 0, sr: null, ui() {}, ended() {},
-  get can() { return !!(dict || window.SpeechRecognition || window.webkitSpeechRecognition) && !this.dead; },
+  get can() { return !!(dict || localEar() || window.SpeechRecognition || window.webkitSpeechRecognition) && !this.dead; },
   begun() { this.on = true; this.last = performance.now(); this.t0 = performance.now(); this.ui(); },
   halt(reason) { if (!this.on) return; this.on = false; this.ms += performance.now() - this.t0; this.part = ''; this.ui(); if (reason) this.ended(reason); },
   /* must run directly inside a click or key press */
@@ -199,6 +239,7 @@ const mic = {
         if (e.code === 'unavailable') { dict = null; toast('Dictation isn’t available here. Tap the mic again to use your browser’s, or type.'); }
         else if (e.code === 'not_granted') { this.dead = true; toast('Microphone is blocked. Allow it in the page’s Permissions menu, or type your answers.'); }
         else if (e.code !== 'stopped' && e.code !== 'dismissed') toast('The mic didn’t start. Tap it again.'); this.ui(); }); }
+    if (localEar()) { this.busy = true; return openEar().then(() => { this.busy = false; ear16.fresh = true; ear16.left = []; this.local = true; this.begun(); }, () => { this.busy = false; nat.ears = null; toast('Couldn’t open the microphone. Check Chrome is allowed to use it.'); this.ui(); }); }
     const R = window.SpeechRecognition || window.webkitSpeechRecognition; if (!R) return;
     const r = this.sr = new R(); r.continuous = r.interimResults = true; r.lang = navigator.language?.startsWith('en') ? navigator.language : 'en-US';
     r.onresult = e => { this.last = performance.now(); let p = ''; for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript; if (e.results[i].isFinal) this.final(' ' + t.trim()); else p += t; } this.part = p; this.ui(); };
@@ -209,6 +250,7 @@ const mic = {
   final(t) { this.buf += t; this.ui(); this.heard?.(); },
   async stop() {
     if (!this.on) return;
+    if (this.local) { this.halt(); this.talking = false; this.local = false; await sendEar(true); return; }
     if (this.sr) { const r = this.sr; this.halt(); await new Promise(ok => { this.srEnd = ok; r.stop(); setTimeout(ok, 1500); }); this.srEnd = null; this.sr = null; }
     else { this.stopping = true; try { await dict.stop(); } catch {} this.stopping = false; this.halt(); }
   },
@@ -375,7 +417,7 @@ function paint() {
   if (mic.on) status('listening'); else if (thinking) status('thinking'); else if (stage.dataset.mode === 'listening') status('idle');
   /* captions: whoever has the floor, then what to do next */
   const who = $('#who'), cap = $('#cap'), tip = t => { who.className = 'tip-line'; who.textContent = t; };
-  if (mic.on) { who.className = ''; who.textContent = 'You'; const said = (mic.buf.trim() + ' ' + mic.part).trim(); cap.textContent = said.slice(-190) || `Go ahead, ${A.she}’s listening.`; if (!present) { const i = document.createElement('small'); i.textContent = meetOn ? `${A.She}’ll answer when you pause.` : 'Mute when you’ve finished answering.'; cap.append(i); } else if (meetOn) { const i = document.createElement('small'); i.textContent = `Say “I’m done” when you want ${A.her} questions.`; cap.append(i); } }
+  if (mic.on) { who.className = ''; who.textContent = 'You'; const said = (mic.buf.trim() + ' ' + mic.part).trim(); cap.textContent = said.slice(-190) || `Go ahead, ${A.she}’s listening.`; if (!present) { const i = document.createElement('small'); i.textContent = meetOn ? `${A.She}’ll answer when you pause.` : 'Mute when you’ve finished answering.'; cap.append(i); } else if (meetOn) { const i = document.createElement('small'); i.textContent = `Ask ${A.them} anything, or say “I’m done” when you want ${A.her} questions.`; cap.append(i); } }
   else if (thinking) { who.className = ''; who.textContent = `${A.full}`; cap.innerHTML = `<span class="dots" role="status" aria-label="${A.name} is thinking"><i></i><i></i><i></i></span>`; }
   else { who.className = ''; who.textContent = `${A.full}`; cap.textContent = nora.text; const i = document.createElement('small'); i.textContent = meetOn ? (S.phase === 'present' && begun ? `Carry on when ${A.she}’s finished.` : `Talk in your Meet when ${A.she}’s finished.`) : !mic.can ? 'Type your answer in the messages panel.' : present ? begun ? 'You’re muted. Unmute to carry on presenting.' : 'Unmute or press Space to start presenting.' : 'Unmute or press Space to answer.'; cap.append(i); }
   const a = $('#acts'), want = thinking?.failed ? 'retry' : present && (begun || mic.buf.trim()) ? 'done' : '';
@@ -445,12 +487,15 @@ async function maybeCut() {
 /* Nora's next line */
 async function next() {
   const me = S, late = S.used > S.len * 60000 * 1.1; let step;
-  if (S.phase === 'close') step = 'bye'; else if (S.q >= S.maxQ || (late && S.q > 1)) step = 'close'; else step = S.q === 0 ? 'first' : S.q + 1;
+  const lastSaid = S.turns.at(-1)?.text || '';
+  if (S.phase === 'close') step = roasting() || (S.asks = (S.asks || 0) + 1) > 3 || (words(lastSaid) < 14 && !/\?/.test(lastSaid) && /\b(no|nope|nothing|all good|i(?:['’]m| am) (?:good|fine)|that(?:['’]s| is) (?:all|it)|not really|thank)/i.test(lastSaid)) ? 'bye' : 'askback'; else if (S.q >= S.maxQ || (late && S.q > 1)) step = 'close'; else step = S.q === 0 ? 'first' : S.q + 1;
   const ctl = thinking = { ctl: new AbortController() }; paint();
-  const msgs = [{ role: 'user', content: Prompts.persona(S) }, ...S.turns.map(t => ({ role: t.who === 'nora' ? 'assistant' : 'user', content: t.text })), { role: 'user', content: Prompts.turn(S, step) }];
+  const hum = meetOn && step !== 'bye' ? (l => l[S.turns.length % l.length])(MURMUR[S.mood] || MURMUR.Calm) : '';
+  const hummed = hum ? speak(hum).then(() => { if (thinking === ctl) status('thinking'); }) : null;
+  const msgs = [{ role: 'user', content: Prompts.persona(S) }, ...S.turns.map(t => ({ role: t.who === 'nora' ? 'assistant' : 'user', content: t.text })), { role: 'user', content: Prompts.turn(S, step) + (hum ? ` [You already said "${hum}" out loud, so do not open with an acknowledgement.]` : '') }];
   try {
     const say = (await ask(msgs, { signal: ctl.ctl.signal })).replace(/[*_#`]/g, '').trim();
-    if (S !== me) return;
+    await hummed; if (S !== me) return;
     if (step === 'close') S.phase = 'close'; else if (step !== 'bye') S.q++;
     S.turns.push({ who: 'nora', phase: S.phase, text: say }); thinking = null; saveDraft(); paint(); await speak(say); 
     if (S !== me) return; if (step === 'bye') finish(); else floor();
