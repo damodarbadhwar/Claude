@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Nora for Google Meet",
+  "name": "Interview coach for Google Meet",
   "version": "1.0",
   "description": "Lets your local Interview coach join a Google Meet call as a clearly labelled AI participant.",
   "minimum_chrome_version": "116",

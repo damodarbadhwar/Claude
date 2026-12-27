@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url)), PORT = +process.env.PORT || 4321, WIN = process.platform === 'win32';
-const FILES = { '/': 'index.html', ...Object.fromEntries(['index.html', 'style.css', 'app.js', 'avatar.js', 'prompts.js', 'pdf.min.js', 'pdf.worker.min.js', 'nora.jpg'].map(f => ['/' + f, f])) };
+const FILES = { '/': 'index.html', ...Object.fromEntries(['index.html', 'style.css', 'app.js', 'avatar.js', 'prompts.js', 'pdf.min.js', 'pdf.worker.min.js', 'nora.jpg', 'ben.jpg', 'ananya.jpg', 'arjun.jpg'].map(f => ['/' + f, f])) };
 const TYPE = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', jpg: 'image/jpeg' };
 const MODEL = { quick: 'haiku', default: 'sonnet', complex: 'opus' };
 const cli = spawnSync('claude', ['--version'], { shell: WIN }).status === 0;
@@ -38,16 +38,22 @@ function askClaude({ input, images = [], tier }, signal) {
 /* ---------- Nora in Google Meet ---------- */
 const EXT = 'chrome-extension://klgpimhknopmgljiidcgpcainlfmlajc';
 const run = (cmd, args, input, env) => new Promise((ok, no) => { const p = spawn(cmd, args, { env: { ...process.env, ...env } }); let o = '', e = ''; p.stdout.on('data', d => o += d); p.stderr.on('data', d => e += d); p.stdin.on('error', () => {}); p.on('error', no); p.on('close', c => c ? no(new Error(e.slice(0, 300) || cmd + ' failed')) : ok(o)); p.stdin.end(input || ''); });
-let macVoice;
-async function voiceFile(text, rate) {
+const macVoices = {};
+/* the best installed voice: right gender first, then accent, then quality */
+const VOICES = { 'US-Female': /^(Ava|Zoe|Allison|Samantha|Susan|Joelle|Noelle)\b/, 'US-Male': /^(Evan|Nathan|Tom|Alex|Aaron|Reed|Eddy)\b/, 'India-Female': /^(Isha|Veena|Sangeeta)\b/, 'India-Male': /^Rishi\b/ };
+const macVoice = (nat, gender) => macVoices[nat + gender] ??= (async () => {
+  const all = (await run('say', ['-v', '?'])).split('\n').map(l => l.match(/^(.+?)\s+(en[_-]\w+)\s/)?.[1]).filter(Boolean), other = nat === 'US' ? 'India' : 'US';
+  const best = v => (/Premium/.test(v) ? 2 : /Enhanced/.test(v) ? 1 : 0);
+  for (const n of [nat, other]) { const v = all.filter(x => VOICES[n + '-' + gender].test(x)).sort((a, b) => best(b) - best(a)); if (v.length) return v[0]; }
+})();
+async function voiceFile(text, rate, nat, gender) {
   const dir = await mkdtemp(path.join(tmpdir(), 'nora-')), out = path.join(dir, 'a.wav');
   try {
     if (process.platform === 'darwin') {
-      macVoice ??= (async () => { const v = (await run('say', ['-v', '?'])).split('\n').map(l => l.match(/^(.+?)\s+(en[_-]\w+)\s/)?.[1]).filter(Boolean); return [/^(Ava|Zoe|Allison|Serena|Samantha).*Premium/, /^(Ava|Zoe|Allison|Serena|Samantha).*Enhanced/, /^Samantha/, /^(Karen|Moira)/].map(x => v.find(n => x.test(n))).find(Boolean); })();
-      const v = await macVoice; await run('say', [...(v ? ['-v', v] : []), '-r', String(Math.round(180 * rate)), '--file-format=WAVE', '--data-format=LEI16@24000', '-o', out, '-f', '-'], text);
+      const v = await macVoice(nat, gender); await run('say', [...(v ? ['-v', v] : []), '-r', String(Math.round(180 * rate)), '--file-format=WAVE', '--data-format=LEI16@24000', '-o', out, '-f', '-'], text);
     } else if (WIN) {
-      await run('powershell', ['-NoProfile', '-Command', "[Console]::InputEncoding=[Text.Encoding]::UTF8;Add-Type -AssemblyName System.Speech;$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;$s.SelectVoiceByHints('Female');$s.Rate=[int]$env:NORA_RATE;$s.SetOutputToWaveFile($env:NORA_OUT);$s.Speak([Console]::In.ReadToEnd());$s.Dispose()"], text, { NORA_OUT: out, NORA_RATE: String(Math.round((rate - 1) * 10)) });
-    } else await run('espeak-ng', ['-v', 'en-us+f3', '-s', String(Math.round(165 * rate)), '-w', out, '--stdin'], text);
+      await run('powershell', ['-NoProfile', '-Command', "[Console]::InputEncoding=[Text.Encoding]::UTF8;Add-Type -AssemblyName System.Speech;$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;try{$s.SelectVoiceByHints($env:NORA_SEX,'NotSet',0,[Globalization.CultureInfo]$env:NORA_LANG)}catch{$s.SelectVoiceByHints($env:NORA_SEX)};$s.Rate=[int]$env:NORA_RATE;$s.SetOutputToWaveFile($env:NORA_OUT);$s.Speak([Console]::In.ReadToEnd());$s.Dispose()"], text, { NORA_SEX: gender, NORA_LANG: nat === 'India' ? 'en-IN' : 'en-US', NORA_OUT: out, NORA_RATE: String(Math.round((rate - 1) * 10)) });
+    } else await run('espeak-ng', ['-v', gender === 'Male' ? 'en-us+m3' : 'en-us+f3', '-s', String(Math.round(165 * rate)), '-w', out, '--stdin'], text);
     return await readFile(out);
   } finally { rm(dir, { recursive: true, force: true }).catch(() => {}); }
 }
@@ -66,12 +72,12 @@ async function meetApi(url, q, r, body) {
   if (q.method !== 'POST') return [404, {}];
   if (url === '/api/meet/done') { if (!ext) return [403, {}]; meet.done.get(body.id)?.(body); return [200, {}]; }
   if (!app) return [403, {}];
-  if (url === '/api/meet/scene') { meet.scene = { type: 'scene', image: String(body.image), pts: body.pts }; if (here()) push(meet.scene); return [200, {}]; }
+  if (url === '/api/meet/scene') { meet.scene = { type: 'scene', image: String(body.image), pts: body.pts, mood: body.mood }; if (here()) push(meet.scene); return [200, {}]; }
   if (url === '/api/meet/mode') { if (here()) push({ type: 'mode', mode: String(body.mode) }); return [200, {}]; }
   if (url === '/api/meet/stop') { push({ type: 'stop' }); return [200, {}]; }
   if (url === '/api/meet/say') {
     if (!here()) return [409, { code: 'away' }];
-    let wav; try { wav = await voiceFile(String(body.text).slice(0, 2500), Math.min(1.5, Math.max(.7, +body.rate || 1))); } catch (e) { console.error('Voice:', e.message); return [500, { code: 'voice' }]; }
+    let wav; try { wav = await voiceFile(String(body.text).slice(0, 2500), Math.min(1.5, Math.max(.7, +body.rate || 1)), body.nat === 'India' ? 'India' : 'US', body.gender === 'Male' ? 'Male' : 'Female'); } catch (e) { console.error('Voice:', e.message); return [500, { code: 'voice' }]; }
     const id = ++meet.n; let fin; const p = new Promise(ok => fin = ok); meet.done.set(id, fin); p.then(() => setTimeout(() => meet.done.delete(id), 60000)); meet['p' + id] = p;
     push({ type: 'say', id, text: String(body.text), wav: wav.toString('base64') }); return [200, { id, ms: Math.round((wav.length - 44) / Math.max(1, wav.readUInt32LE(28)) * 1000) }];
   }

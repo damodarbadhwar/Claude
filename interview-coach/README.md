@@ -21,7 +21,7 @@ One-time setup in Chrome:
 
 1. Open `chrome://extensions` and turn on Developer mode.
 2. Choose Load unpacked and pick this `interview-coach` folder.
-3. Open Details on "Nora for Google Meet" and turn on Allow in Incognito.
+3. Open Details on "Interview coach for Google Meet" and turn on Allow in Incognito.
 
 Each time: start your meeting, choose Use Google Meet in the coach, paste the link, then admit "Nora (AI)".
 Say "I'm done" when you finish presenting. After that she answers when you pause.
@@ -31,3 +31,11 @@ Say "I'm done" when you finish presenting. After that she answers when you pause
 - On a Mac she uses the best installed English voice. Add Ava or Zoe (Premium) in System Settings, Accessibility, Spoken Content.
 - Her video always carries an "AI interviewer" label. If anyone else is in the call, tell them.
 - The extension only changes the camera and mic in the window it opens for Nora.
+
+## Interviewers
+
+- Pick the country (India or US), gender, temperament (Calm, Joyful, Impatient, Rude, High pressure) and assessment style (Critical, Relaxed, Forgiving).
+- Temperament changes the questions, how soon they cut in, speaking pace and expression. Assessment style changes the questions and how feedback is worded. The score scale never changes, so runs stay comparable.
+- Roast mode is a five-minute, no-mercy round for fun. Say "mercy" to stop it. It never counts towards progress.
+- Everything they are told is at the top of `prompts.js`.
+- To use a photo, pick the interviewer, choose "Change her photo" or "Change his photo", then tap the eyes and mouth corners. Each interviewer keeps their own.

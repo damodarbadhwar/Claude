@@ -148,13 +148,14 @@ void main(){
       const dt = Math.min(60, now - (this.last || now)); this.last = now;
       const ease = (c, t, ms) => c + (t - c) * (1 - Math.exp(-dt / ms));
       const [to, tw] = this.force || this.mouth(now);
-      this.o = ease(this.o, to, to > this.o ? 38 : 52); this.w = ease(this.w, tw, 70);
+      this.o = ease(this.o, to, to > this.o ? 38 : 52); this.w = ease(this.w, tw + (this.mood?.smile || 0) * (this.live ? .35 : 1), 90);
       if (now > this.nextBlink) { this.blinkAt = now; this.nextBlink = now + 2200 + Math.random() * 3600; }
       const bt = (now - (this.blinkAt || -1e4)) / 190; let bl = bt < 1 ? Math.sin(Math.PI * bt) : 0;
       if (this.forceBlink != null) bl = this.forceBlink;
       const talk = this.mode === 'speaking', think = this.mode === 'thinking', listen = this.mode === 'listening';
-      this.br = ease(this.br, talk ? .35 + .5 * Math.sin(now / 900) : think ? .7 : listen ? .25 : 0, 260);
-      const s = this.still ? 0 : 1, k = talk ? 1.5 : 1;
+      const M = this.mood || { brow: 0, smile: 0, pace: 1 };
+      this.br = ease(this.br, M.brow + (talk ? .35 + .5 * Math.sin(now / 900) : think ? .7 : listen ? .25 : 0) * (M.brow < 0 ? .5 : 1), 260);
+      const s = this.still ? 0 : 1, k = (talk ? 1.5 : 1) * M.pace;
       const nod = listen ? Math.max(0, Math.sin(now / 5200 * 6.283)) ** 14 * Math.sin(now / 150) * .035 : 0;
       const sway = [(Math.sin(now / 2300) * .022 + Math.sin(now / 1370) * .010) * k * s, (Math.sin(now / 1900) * .014 * k + nod) * s];
       const roll = (Math.sin(now / 3100) * .010 * k + (think ? .02 : listen ? .012 : 0)) * s;
@@ -172,5 +173,4 @@ void main(){
     }
   }
   window.Portrait = Portrait;
-  window.NORA = { src: 'nora.jpg', pts: [[.4385,.329],[.539,.3275],[.452,.4755],[.5305,.4755]] };
 })();

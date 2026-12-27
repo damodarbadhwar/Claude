@@ -50,14 +50,14 @@
   const halt = () => { if (!playing) return; const p = playing; playing = null; p.src.onended = null; try { p.src.stop(); } catch {} face.end(0); tell(p.id, 0, true); };
   addEventListener('message', async e => {
     const m = e.source === window && e.origin === location.origin && e.data?.nora; if (!m) return;
-    if (m.type === 'scene') { try { await face.load(await createImageBitmap(new Blob([bytes(m.image)])), m.pts); } catch (x) { console.warn('Nora portrait', x); } }
+    if (m.type === 'scene') { face.mood = m.mood; try { await face.load(await createImageBitmap(new Blob([bytes(m.image)])), m.pts); } catch (x) { console.warn('Nora portrait', x); } }
     if (m.type === 'mode' && !playing) face.mode = m.mode;
     if (m.type === 'stop') halt();
     if (m.type === 'say') {
       halt();
       try {
         const buf = await ctx.decodeAudioData(bytes(m.wav).buffer);
-        if (ctx.state !== 'running') { ctx.resume(); await new Promise(r => setTimeout(r, 300)); if (ctx.state !== 'running') throw new Error('Click once in Nora’s window'); }
+        if (ctx.state !== 'running') { ctx.resume(); await new Promise(r => setTimeout(r, 300)); if (ctx.state !== 'running') throw new Error('Click once in this window'); }
         const src = ctx.createBufferSource(); src.buffer = buf; src.connect(voice);
         face.begin(m.text); face.msPer = buf.duration * 1000 / Math.max(1, face.tr.len);
         const me = playing = { id: m.id, src, t0: ctx.currentTime }; src.start();

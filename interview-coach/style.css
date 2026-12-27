@@ -126,3 +126,10 @@ summary::after{content:"";width:8px;height:8px;border:solid currentColor;border-
 @media(max-width:480px){.room{padding:0 8px}.top-strip{padding:8px;flex-wrap:wrap}.steps{gap:0;font-size:13px}.steps li{padding:5px 9px}.btns{gap:6px}.rb{width:46px;height:46px}#mic{width:54px}.rb.hang{width:58px}.captions{left:8px;right:8px;bottom:auto;top:auto;bottom:10px}.meet:not(.sharing) .you{top:10px;right:10px;bottom:auto}.meet:not(.sharing) .people #seat>.name{top:10px;bottom:auto}.meet .menu{left:8px;transform:none}}
 
 .howto{margin:12px 0 0;padding-left:22px;display:grid;gap:10px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.opts.wrap{display:flex;flex-wrap:wrap}.opts.wrap label{flex:1 1 30%}
+.hint{margin-top:8px}
+.roast{position:relative;display:flex;align-items:center;gap:14px;padding:14px 16px;border-radius:14px;border:1px solid var(--line);cursor:pointer;transition:background-color .18s,border-color .18s}
+.roast input{position:absolute;opacity:0;pointer-events:none}.roast span{flex:1;display:grid;gap:3px}.roast small{font-size:14px;color:var(--soft);line-height:1.4}
+.roast i{flex:none;width:48px;height:28px;border-radius:14px;background:light-dark(#85858b,#6b6b70);position:relative;transition:background-color .18s}.roast i:after{content:"";position:absolute;inset:3px auto 3px 3px;width:22px;border-radius:50%;background:#fff;transition:transform .18s}
+.roast input:checked~i{background:#c5221f}.roast input:checked~i:after{transform:translateX(20px)}.roast:has(input:checked){border-color:#c5221f;background:light-dark(#fdeceb,#3a1715)}.roast:has(input:focus-visible){outline:3px solid var(--s1);outline-offset:2px}
