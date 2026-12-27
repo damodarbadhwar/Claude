@@ -103,19 +103,39 @@ async function loadFace() { const me = shown = A.id, a = A, p = await fget(picKe
 /* o is the setup, the running interview or a saved one */
 function meetAgent(o) { A = agent(o); face.mood = moodOf(o).face; $('#face').setAttribute('aria-label', `${A.full}, your interviewer`); if (A.id !== shown) loadFace(); }
 const status = (mode, text = '') => { if (meetOn && mode !== stage.dataset.mode && mode !== 'speaking') post('/api/meet/mode', { mode }).catch(() => {}); face.mode = mode; stage.dataset.mode = mode; $('#status').textContent = text; };
-const pace = () => Math.round(+set.rate * (view === 'call' ? moodOf(S).rate : 1) * 100) / 100; /* back to normal once coaching starts */
+const pace = () => Math.round(+set.rate * (view === 'call' ? moodOf(S).rate : view === 'practice' ? moodOf(plan()).rate : 1) * 100) / 100; /* back to normal once coaching starts */
+/* natural voice made on this computer by server.mjs */
+let nat = { state: 'off' }, earCtx; const ear = () => earCtx ??= new AudioContext();
+const NATURAL = { Female: [['heart', 'Heart'], ['bella', 'Bella'], ['sarah', 'Sarah']], Male: [['michael', 'Michael'], ['fenrir', 'Fenrir'], ['puck', 'Puck']] }, HINDI = { Female: [['alpha', 'Alpha, Hindi speaker'], ['beta', 'Beta, Hindi speaker']], Male: [['omega', 'Omega, Hindi speaker'], ['psi', 'Psi, Hindi speaker']] };
+const voicesFor = () => [...(A.nat === 'India' ? HINDI[A.gender] : []), ...NATURAL[A.gender].map(([k, l]) => [k, l + ', American'])];
+const myVoice = () => set.natBy?.[A.id] || voicesFor()[0][0];
+const sayWav = async b => { const r = await fetch('/api/voice', { method: 'POST', body: JSON.stringify(b) }); if (!r.ok) throw { status: r.status }; return r.arrayBuffer(); };
+/* sentences, with very short ones joined to the next so they keep their rhythm */
+const lines = t => { const out = []; let cur = ''; for (const s of t.split(/(?<=[.!?…]["”’)]*)\s+/)) { cur = cur ? cur + ' ' + s : s; if (cur.length >= (out.length ? 45 : 22)) { out.push(cur); cur = ''; } } if (cur) out.length && cur.length < 22 ? out[out.length - 1] += ' ' + cur : out.push(cur); return out; };
+async function watchVoice() { if (window.claude) return; const was = nat.state; try { nat = await (await fetch('/api/voice')).json(); } catch { nat = { state: 'off' }; } if (view === 'practice') voiceRow(); if (was !== 'ready' && nat.state === 'ready' && $('#voice')) fillVoices(); if (['getting', 'loading'].includes(nat.state)) setTimeout(watchVoice, 2000); }
+function voiceRow() {
+  const e = $('#vr'); if (!e) return; const s = nat.state;
+  if (s === 'getting' || s === 'loading') return e.innerHTML = `<p class="soft sm" role="status">${s === 'loading' ? 'Warming up the natural voice…' : `Getting the natural voice, ${nat.pct}%. Until then you’ll hear this computer’s built-in one.`}</p>`;
+  if (s !== 'ready') return e.innerHTML = ''; if ($('#vs')) return;
+  e.innerHTML = `<label class="lab" for="vs">Voice</label><div class="row" style="flex-wrap:nowrap"><select id="vs">${voicesFor().map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select><button type="button" class="btn alt sml" id="vp">Listen</button></div>`;
+  $('#vs').value = myVoice(); $('#vs').onchange = x => { set.natBy = { ...set.natBy, [A.id]: x.target.value }; saveSet(); }; $('#vp').onclick = () => speak(moodOf(plan()).hi(A.name) + ' Tell me about a decision you had to fight for.');
+}
 let speakId = 0, stopSpeak = () => {};
 /* Resolves when the words are spoken, skipped or shown long enough to read */
 async function speak(text) {
   stopSpeak(); const me = ++speakId; let off = [];
   const finish = ms => { off.forEach(f => f()); if (me === speakId) { face.end(ms); status('idle'); stopSpeak = () => {}; } };
   if (meetOn) {
-    status('thinking'); let iv; stopSpeak = () => { clearInterval(iv); post('/api/meet/stop', {}); finish(0); };
-    try { const { id, ms } = await post('/api/meet/say', { text, rate: pace(), nat: A.nat, gender: A.gender }); if (me !== speakId) return;
-      const t0 = performance.now(); face.begin(text); face.msPer = ms / Math.max(1, face.tr.len); status('speaking'); iv = setInterval(() => face.seek(performance.now() - t0), 100);
-      const d = await post('/api/meet/wait', { id, ms }); clearInterval(iv); finish(0); if (!d.ok && me === speakId && view) toast(`${A.name}’s voice didn’t come through. Click once inside ${A.her} Meet window.`);
-      await new Promise(r => setTimeout(r, 700)); /* let the call catch up so the mic stays clear */ }
-    catch (e) { clearInterval(iv); finish(0); toast(e.status === 409 ? `${A.name} isn’t in the Meet window. Reopen it, then unmute here to carry on.` : `This computer couldn’t make ${A.her} voice. ${A.Her} words are in the captions here.`); }
+    status('thinking'); let iv, dead = false; stopSpeak = () => { dead = true; clearInterval(iv); post('/api/meet/stop', {}).catch(() => {}); finish(0); };
+    try { const parts = lines(text), v = { rate: pace(), nat: A.nat, gender: A.gender, voice: myVoice() };
+      for (let i = 0; i < parts.length && !dead; i++) {
+        const { id, ms } = await post('/api/meet/say', { text: parts[i], ...v }); if (dead) { post('/api/meet/stop', {}).catch(() => {}); return; }
+        if (nat.state === 'ready' && parts[i + 1]) post('/api/voice', { text: parts[i + 1], ...v, prep: 1 }).catch(() => {});
+        const t0 = performance.now(); face.begin(parts[i]); face.msPer = ms / Math.max(1, face.tr.len); status('speaking'); iv = setInterval(() => face.seek(performance.now() - t0), 100);
+        const d = await post('/api/meet/wait', { id, ms }); clearInterval(iv); if (dead) return; face.end(0);
+        if (!d.ok) { if (view) toast(`${A.name}’s voice didn’t come through. Click once inside ${A.her} Meet window.`); break; } }
+      finish(0); await new Promise(r => setTimeout(r, 700)); /* let the call catch up so the mic stays clear */ }
+    catch (e) { clearInterval(iv); if (dead) return; finish(0); toast(e.status === 409 ? `${A.name} isn’t in the Meet window. Reopen it, then unmute here to carry on.` : `This computer couldn’t make ${A.her} voice. ${A.Her} words are in the captions here.`); }
     return;
   }
   if (!set.mute && tts) {
@@ -128,6 +148,20 @@ async function speak(text) {
       if (me !== speakId || e.code === 'stopped') return;
       if (['not_granted', 'unavailable'].includes(e.code)) { tts = null; ttsRefused = e.code === "not_granted"; toast('Voice is off here, so read along instead.'); } else if (e.code !== 'busy') toast('Voice dropped out for that line. It’s written below.');
       return; }
+  }
+  if (!set.mute && !tts && nat.state === 'ready') {
+    status('thinking'); let dead = false, src, iv, wake; stopSpeak = () => { dead = true; clearInterval(iv); try { src?.stop(); } catch {} wake?.(); finish(0); };
+    const parts = lines(text), v = { rate: pace(), nat: A.nat, gender: A.gender, voice: myVoice() }, jobs = [], load = i => parts[i] && (jobs[i] ??= sayWav({ text: parts[i], ...v }).then(b => ear().decodeAudioData(b)).catch(() => null));
+    let spoke = false;
+    for (let i = 0; i < parts.length; i++) {
+      const buf = await load(i); if (dead) return; if (!buf) break; load(i + 1);
+      const c = ear(); await Promise.race([c.resume(), new Promise(r => setTimeout(r, 400))]); if (dead) return; if (c.state !== 'running') break;
+      src = c.createBufferSource(); src.buffer = buf; src.connect(c.destination); face.begin(parts[i]); face.msPer = buf.duration * 1000 / Math.max(1, face.tr.len); status('speaking');
+      const t0 = c.currentTime; iv = setInterval(() => face.seek((c.currentTime - t0) * 1000), 100); spoke = true;
+      await new Promise(r => { wake = r; src.onended = r; src.start(); }); clearInterval(iv); if (dead) return; face.end(0);
+      if (i < parts.length - 1) { await new Promise(r => { wake = r; setTimeout(r, 60 + Math.random() * 160); }); if (dead) return; }
+    }
+    finish(0); if (spoke) return; if (me !== speakId) return;
   }
   if (!set.mute && !ttsRefused && window.speechSynthesis?.getVoices().length) {
     const ss = speechSynthesis, u = new SpeechSynthesisUtterance(text); u.rate = pace();
@@ -147,7 +181,7 @@ const enVoices = () => (window.speechSynthesis?.getVoices() || []).filter(v => /
 const VOICE = { Female: /\b(ava|zoe|allison|samantha|susan|joelle|serena|karen|moira|isha|veena|sangeeta|aria|jenny|michelle|zira|heera|neerja|google us english)\b|female/i, Male: /\b(evan|nathan|tom|alex|aaron|rishi|daniel|guy|christopher|david|mark|ravi|prabhat)\b|\bmale/i };
 const fits = v => (VOICE[A.gender].test(v.name) ? 8 : VOICE[A.gender === 'Male' ? 'Female' : 'Male'].test(v.name) ? -8 : 0) + (v.lang.replace('_', '-').toLowerCase() === (A.nat === 'India' ? 'en-in' : 'en-us') ? 4 : 0) + (/premium|natural/i.test(v.name) ? 2 : /enhanced/i.test(v.name) ? 1 : 0);
 const sysVoice = () => { const v = enVoices(); return v.find(x => x.name === set.sysBy?.[A.id]) || v.map((x, i) => [fits(x), -i, x]).sort((a, b) => b[0] - a[0] || b[1] - a[1])[0]?.[2] || null; };
-function fillVoices() { if (tts || !$('#voice')) return; const v = enVoices(), pick = sysVoice(); if (!v.length) return; $('#voice').innerHTML = v.map(x => `<option value="${esc(x.name)}">${esc(x.name)}</option>`).join(''); $('#voice').value = pick.name; }
+function fillVoices() { if (nat.state === 'ready' && !tts && $('#voice')) { $('#voice').innerHTML = voicesFor().map(([k, l]) => `<option value="${k}">${l}</option>`).join(''); $('#voice').value = myVoice(); return; } if (tts || !$('#voice')) return; const v = enVoices(), pick = sysVoice(); if (!v.length) return; $('#voice').innerHTML = v.map(x => `<option value="${esc(x.name)}">${esc(x.name)}</option>`).join(''); $('#voice').value = pick.name; }
 if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => fillVoices();
 
 /* ---------- microphone: Claude dictation first, browser speech as backup ---------- */
@@ -221,6 +255,7 @@ function practice() {
 `}
     <div class="pair"><fieldset><legend>Interviewer from</legend>${opts('nat', [['India', 'India'], ['US', 'US']])}</fieldset>
       <fieldset><legend>Gender</legend>${opts('gender', [['Female', 'Female'], ['Male', 'Male']])}</fieldset></div>
+    <div id="vr"></div>
     ${set.roast ? '' : `<fieldset><legend>Temperament</legend>${opts('mood', Object.keys(MOODS).map(k => [k, k === 'Pressure' ? 'High pressure' : k]), 'wrap')}<p class="soft sm hint">${moodOf(set).line}</p></fieldset>
     <fieldset><legend>Assessment style</legend>${opts('judge', Object.keys(JUDGES).map(k => [k, k]))}<p class="soft sm hint">${judgeOf(set).line} Your score uses the same scale either way.</p></fieldset>
     <fieldset><legend>How long?</legend>${opts('len', [[10, '10 min'], [20, '20 min'], [30, '30 min']])}</fieldset>
@@ -230,7 +265,7 @@ function practice() {
     <details ${set.jd ? 'open' : ''}><summary>Add the job description</summary><label class="lab sm" for="jd">Paste it here and ${A.she}’ll interview against it</label><textarea id="jd">${esc(set.jd)}</textarea></details>
     <button class="btn" id="start" type="submit">${set.roast ? 'Roast me' : 'Start interview'}</button>${window.claude ? '' : '<button class="btn alt" id="meet-b" type="button">Use Google Meet</button>'}
   </form></div>`;
-  seat('#seat', 'preview'); status('idle');
+  seat('#seat', 'preview'); stopSpeak(); status('idle'); voiceRow();
   $$('.setup input[type=radio]').forEach(i => i.onchange = () => { set[i.name] = i.name === 'len' ? +i.value : i.value; saveSet(); if (['nat', 'gender', 'mood', 'judge'].includes(i.name)) { const y = scrollY; practice(); scrollTo(0, y); $(`.setup input[name=${i.name}]:checked`).focus({ preventScroll: true }); } });
   $('#roast').onchange = e => { set.roast = e.target.checked; saveSet(); const y = scrollY; practice(); scrollTo(0, y); $('#roast').focus({ preventScroll: true }); };
   $('#role').oninput = e => { set.role = e.target.value; saveSet(); }; $('#jd').oninput = e => { set.jd = e.target.value; saveSet(); };
@@ -362,7 +397,7 @@ function wireCall() {
   const cc = on => { $('#caps').hidden = !on; $('#cc').setAttribute('aria-pressed', on); set.cc = on; saveSet(); }; $('#cc').onclick = () => cc($('#caps').hidden); cc(set.cc !== false);
   $('#more').onclick = () => { fillVoices(); menu($('#menu').hidden); };
   $('#voice').value = set.voice; $('#rate').value = set.rate; $('#mute').checked = set.mute; $('#vonly').checked = set.view === 'voice'; fillVoices();
-  $('#voice').onchange = e => { if (tts) set.voice = e.target.value; else set.sysBy = { ...set.sysBy, [A.id]: e.target.value }; saveSet(); }; $('#rate').onchange = e => { set.rate = e.target.value; saveSet(); tts?.setRate?.(pace()); };
+  $('#voice').onchange = e => { if (tts) set.voice = e.target.value; else if (nat.state === 'ready') set.natBy = { ...set.natBy, [A.id]: e.target.value }; else set.sysBy = { ...set.sysBy, [A.id]: e.target.value }; saveSet(); }; $('#rate').onchange = e => { set.rate = e.target.value; saveSet(); tts?.setRate?.(pace()); };
   $('#mute').onchange = e => { set.mute = e.target.checked; saveSet(); if (set.mute) stopSpeak(); };
   $('#vonly').onchange = e => { set.view = e.target.checked ? 'voice' : 'video'; saveSet(); stage.classList.toggle('voice', e.target.checked); };
 }
@@ -541,6 +576,6 @@ async function localClaude() {
 sampleP = use('sample').then(async s => { sample = s || await localClaude(); imgLimit = (await sample?.limits?.().catch(() => null))?.images?.maxCount || 0; });
 use('tts').then(t => { tts = t; t?.setRate?.(pace()); });
 use('dictation').then(d => { dict = d; if (d) { wireDict(); mic.ui(); } });
-loadFace(); nav();
+loadFace(); nav(); watchVoice();
 openStore().then(() => { if (!col) return; if (view === 'progress' || (view === 'practice' && !dlg.open && !document.activeElement?.closest?.('.setup')) || view === 'report') { if (view !== 'report' && !mic.on) nav(); } });
 }

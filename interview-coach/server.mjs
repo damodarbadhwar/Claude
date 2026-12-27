@@ -6,6 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { natural, startVoice, voice } from './voice.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url)), PORT = +process.env.PORT || 4321, WIN = process.platform === 'win32';
 const FILES = { '/': 'index.html', ...Object.fromEntries(['index.html', 'style.css', 'app.js', 'avatar.js', 'prompts.js', 'pdf.min.js', 'pdf.worker.min.js', 'nora.jpg', 'ben.jpg', 'ananya.jpg', 'arjun.jpg'].map(f => ['/' + f, f])) };
@@ -46,6 +47,8 @@ const macVoice = (nat, gender) => macVoices[nat + gender] ??= (async () => {
   const best = v => (/Premium/.test(v) ? 2 : /Enhanced/.test(v) ? 1 : 0);
   for (const n of [nat, other]) { const v = all.filter(x => VOICES[n + '-' + gender].test(x)).sort((a, b) => best(b) - best(a)); if (v.length) return v[0]; }
 })();
+const speech = b => { const text = String(b.text).slice(0, 2500), rate = Math.min(1.5, Math.max(.7, +b.rate || 1)), nat = b.nat === 'India' ? 'India' : 'US', gender = b.gender === 'Male' ? 'Male' : 'Female';
+  return voice.state === 'ready' ? natural(text, { nat, gender, name: String(b.voice), speed: rate }).catch(() => voiceFile(text, rate, nat, gender)) : voiceFile(text, rate, nat, gender); };
 async function voiceFile(text, rate, nat, gender) {
   const dir = await mkdtemp(path.join(tmpdir(), 'nora-')), out = path.join(dir, 'a.wav');
   try {
@@ -77,7 +80,7 @@ async function meetApi(url, q, r, body) {
   if (url === '/api/meet/stop') { push({ type: 'stop' }); return [200, {}]; }
   if (url === '/api/meet/say') {
     if (!here()) return [409, { code: 'away' }];
-    let wav; try { wav = await voiceFile(String(body.text).slice(0, 2500), Math.min(1.5, Math.max(.7, +body.rate || 1)), body.nat === 'India' ? 'India' : 'US', body.gender === 'Male' ? 'Male' : 'Female'); } catch (e) { console.error('Voice:', e.message); return [500, { code: 'voice' }]; }
+    let wav; try { wav = await speech(body); } catch (e) { console.error('Voice:', e.message); return [500, { code: 'voice' }]; }
     const id = ++meet.n; let fin; const p = new Promise(ok => fin = ok); meet.done.set(id, fin); p.then(() => setTimeout(() => meet.done.delete(id), 60000)); meet['p' + id] = p;
     push({ type: 'say', id, text: String(body.text), wav: wav.toString('base64') }); return [200, { id, ms: Math.round((wav.length - 44) / Math.max(1, wav.readUInt32LE(28)) * 1000) }];
   }
@@ -98,6 +101,13 @@ http.createServer(async (q, r) => {
     catch (e) { if (!ctl.signal.aborted) send(500, { code: ['login', 'rate_limited'].includes(e.code) ? e.code : 'upstream_error' }); }
     return;
   }
+  if (q.method === 'GET' && url === '/api/voice') return send(200, voice);
+  if (q.method === 'POST' && url === '/api/voice') {
+    if (!ORIGINS.includes(q.headers.origin)) return send(403, {});
+    try { const parts = []; let n = 0; for await (const c of q) { if ((n += c.length) > 2e4) return send(413, {}); parts.push(c); } const b = JSON.parse(Buffer.concat(parts));
+      if (voice.state !== 'ready') return send(409, {}); const wav = await speech(b); b.prep ? send(200, {}) : send(200, wav, 'audio/wav'); } catch (e) { console.error('Voice:', e.message); send(500, {}); }
+    return;
+  }
   if (url.startsWith('/api/meet/')) {
     try { let body; if (q.method === 'POST') { if (![...ORIGINS, EXT].includes(q.headers.origin)) return send(403, {}); const parts = []; let n = 0; for await (const c of q) { if ((n += c.length) > 40e6) return send(413, {}); parts.push(c); } body = JSON.parse(Buffer.concat(parts) || '{}'); }
       const a = await meetApi(url, q, r, body); if (a) send(...a); } catch { send(400, {}); }
@@ -107,7 +117,7 @@ http.createServer(async (q, r) => {
   try { send(200, await readFile(path.join(DIR, f)), TYPE[f.split('.').pop()]); } catch { send(404, { code: 'not_found' }); }
 }).on('error', e => { console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is busy. Interview coach may already be open at ${ORIGINS[0]}` : e.message); process.exit(1); })
   .listen(PORT, '127.0.0.1', () => {
-    console.log(`Interview coach is running at ${ORIGINS[0]}\nUse Chrome or Edge for voice. Ctrl+C stops it.`);
+    console.log(`Interview coach is running at ${ORIGINS[0]}\nUse Chrome or Edge for voice. Ctrl+C stops it.`); if (!process.env.NO_VOICE) startVoice(DIR);
     if (!cli) console.log('\nClaude Code was not found. Install it with:  npm install -g @anthropic-ai/claude-code\nThen run  claude  once to sign in, and start this again.');
     if (!process.env.NO_OPEN) { const [c, a] = process.platform === 'darwin' ? ['open', [ORIGINS[0]]] : WIN ? ['cmd', ['/c', 'start', ORIGINS[0]]] : ['xdg-open', [ORIGINS[0]]]; spawn(c, a, { stdio: 'ignore', detached: true }).on('error', () => {}).unref(); }
   });

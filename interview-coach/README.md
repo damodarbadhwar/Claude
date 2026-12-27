@@ -28,7 +28,6 @@ Say "I'm done" when you finish presenting. After that she answers when you pause
 
 - Nora hears you through this computer's mic in the coach tab, not through Meet. Muting yourself in Meet does not mute you to her.
 - Keep the coach tab and her window open. Headphones stop her hearing the room.
-- On a Mac she uses the best installed English voice. Add Ava or Zoe (Premium) in System Settings, Accessibility, Spoken Content.
 - Her video always carries an "AI interviewer" label. If anyone else is in the call, tell them.
 - The extension only changes the camera and mic in the window it opens for Nora.
 
@@ -39,3 +38,8 @@ Say "I'm done" when you finish presenting. After that she answers when you pause
 - Roast mode is a five-minute, no-mercy round for fun. Say "mercy" to stop it. It never counts towards progress.
 - Everything they are told is at the top of `prompts.js`.
 - To use a photo, pick the interviewer, choose "Change her photo" or "Change his photo", then tap the eyes and mouth corners. Each interviewer keeps their own.
+
+## Voice
+
+The first start downloads a natural voice (Kokoro, open source, about 350 MB) into `voice/`. It then runs on this computer: no account, cost or cloud. Until it is ready, or if it can't load, the computer's built-in voice is used.
+Pick a voice per interviewer and press Listen to try it. The voices marked "Hindi speaker" are Hindi voices speaking English, so the accent is approximate.
