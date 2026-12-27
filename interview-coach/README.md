@@ -50,3 +50,7 @@ Pick a voice per interviewer and press Listen to try it. The voices marked "Hind
 ## Case studies
 
 Add a public link, a PDF, notes, or any mix. A link is opened in a hidden, signed-out Chrome on this computer; Claude gets its text and up to 12 pictures of it. Password-protected pages won't work, so use a PDF for those.
+
+## As a Claude skill
+
+`skill/interview-coach` runs the same interview and scoring inside Claude, with no app, face or voice of its own. Zip that folder and upload it as a skill to use or share it.

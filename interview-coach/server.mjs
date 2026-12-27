@@ -16,23 +16,33 @@ const MODEL = { quick: 'haiku', default: 'sonnet', complex: 'opus' };
 const cli = spawnSync('claude', ['--version'], { shell: WIN }).status === 0;
 const ORIGINS = [`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`];
 
-function askClaude({ input, images = [], tier }, signal) {
+/* starting Claude Code takes a moment, so while an interview is on, two are kept running and waiting for their question */
+const spare = []; let liveUntil = 0;
+function launch(tier) {
+  const none = WIN ? '""' : '';
+  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--include-partial-messages', '--verbose', '--model', MODEL[tier] || MODEL.default, '--tools', none, '--setting-sources', none, '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence',
+    '--system-prompt', WIN ? '"Follow the instructions in the message exactly."' : 'Follow the instructions in the message exactly.'];
+  const p = spawn('claude', args, { cwd: tmpdir(), shell: WIN, env: { ...process.env, ...(tier === 'complex' ? {} : { MAX_THINKING_TOKENS: '0' }) } }); /* live replies skip long thinking */
+  p.on('error', () => {}); p.stdin.on('error', () => {}); p.on('exit', () => { const i = spare.indexOf(p); if (i >= 0) spare.splice(i, 1); }); return p;
+}
+function warm() { if (!cli) return; liveUntil = Date.now() + 10 * 60000; while (spare.length < 2) spare.push(launch()); }
+setInterval(() => { if (spare.length && Date.now() > liveUntil) spare.splice(0).forEach(p => p.kill()); }, 30000).unref();
+
+function askClaude({ input, images = [], tier }, signal, heard) {
   const turns = typeof input === 'string' ? [{ role: 'user', content: input }] : input;
   const text = turns.length === 1 ? turns[0].content
     : turns[0].content + '\n\n<conversation>\n' + turns.slice(1).map(t => `${t.role === 'assistant' ? 'You' : 'Them'}: ${t.content}`).join('\n\n') + '\n</conversation>\n\nWrite only your next line, without a name in front.';
   const msg = { type: 'user', message: { role: 'user', content: [...images.map(data => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } })), { type: 'text', text }] } };
-  const none = WIN ? '""' : '';
-  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--model', MODEL[tier] || MODEL.default, '--tools', none, '--setting-sources', none, '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence',
-    '--system-prompt', WIN ? '"Follow the instructions in the message exactly."' : 'Follow the instructions in the message exactly.'];
   return new Promise((ok, no) => {
-    const p = spawn('claude', args, { cwd: tmpdir(), shell: WIN, signal, env: { ...process.env, ...(tier === 'complex' ? {} : { MAX_THINKING_TOKENS: '0' }) } }); /* live replies skip long thinking */ let out = '', err = '';
-    p.stdout.on('data', d => out += d); p.stderr.on('data', d => err += d); p.on('error', no); p.stdin.on('error', () => {});
-    p.on('close', () => {
-      const res = out.split('\n').map(l => { try { return JSON.parse(l); } catch { return null; } }).find(x => x?.type === 'result');
-      if (res && !res.is_error && res.result) return ok(res.result);
+    const live = !MODEL[tier] || tier === 'default', p = (live && spare.shift()) || launch(tier); if (live && Date.now() < liveUntil) setTimeout(warm, 50);
+    let left = '', res, err = ''; const line = l => { let x; try { x = JSON.parse(l); } catch { return; } if (x.type === 'result') res = x; else if (x.type === 'stream_event' && x.event?.delta?.type === 'text_delta') heard?.(x.event.delta.text); };
+    p.stdout.setEncoding('utf8'); p.stdout.on('data', d => { const a = (left + d).split('\n'); left = a.pop(); a.forEach(line); if (res) end(); }); p.stderr.on('data', d => err += d); p.on('error', no);
+    let over = false; const end = () => {
+      if (over) return; over = true; if (res && !res.is_error && res.result) return ok(res.result); if (signal.aborted) return no(new Error('stopped'));
       const why = String(res?.result || err || 'Claude Code gave no answer').slice(0, 400); console.error('Claude:', why);
       no(Object.assign(new Error(why), { code: /log ?in|auth|api key/i.test(why) ? 'login' : /limit/i.test(why) ? 'rate_limited' : 'upstream_error' }));
-    });
+    };
+    p.on('close', () => { if (left) line(left); end(); }); signal.addEventListener('abort', () => p.kill());
     p.stdin.end(JSON.stringify(msg) + '\n');
   });
 }
@@ -100,10 +110,14 @@ http.createServer(async (q, r) => {
     if (!ORIGINS.includes(q.headers.origin)) return send(403, { code: 'forbidden' });
     const ctl = new AbortController(); r.on('close', () => r.writableEnded || ctl.abort());
     try { const parts = []; let n = 0; for await (const c of q) { if ((n += c.length) > 40e6) return send(413, { code: 'prompt_too_large' }); parts.push(c); }
-      const t0 = Date.now(), text = await askClaude(JSON.parse(Buffer.concat(parts)), ctl.signal); note(`Claude replied in ${((Date.now() - t0) / 1000).toFixed(1)}s`); send(200, { text }); }
-    catch (e) { if (!ctl.signal.aborted) note('Claude didn’t answer', e.code || e.message); if (!ctl.signal.aborted) send(500, { code: ['login', 'rate_limited'].includes(e.code) ? e.code : 'upstream_error' }); }
+      const b = JSON.parse(Buffer.concat(parts)), t0 = Date.now(), secs = () => ((Date.now() - t0) / 1000).toFixed(1) + 's'; let first;
+      if (b.stream) { r.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }); r.flushHeaders(); q.socket.setNoDelay(true); }
+      const text = await askClaude(b, ctl.signal, t => { first ??= secs(); if (b.stream) r.write(JSON.stringify({ t }) + '\n'); });
+      note(`Claude replied in ${secs()}${b.stream ? `, first words in ${first}` : ''}`); if (b.stream) r.end(JSON.stringify({ text }) + '\n'); else send(200, { text }); }
+    catch (e) { if (ctl.signal.aborted) return; note('Claude didn’t answer', e.code || e.message); const code = ['login', 'rate_limited'].includes(e.code) ? e.code : 'upstream_error'; if (r.headersSent) r.end(JSON.stringify({ code }) + '\n'); else send(500, { code }); }
     return;
   }
+  if (q.method === 'POST' && url === '/api/warm') { if (!ORIGINS.includes(q.headers.origin)) return send(403, {}); warm(); return send(200, {}); }
   if (q.method === 'GET' && url === '/api/voice') return send(200, { ...voice, ears });
   if (q.method === 'POST' && url === '/api/hear') { /* raw 16-bit, 16 kHz mic audio in, words out */
     if (!ORIGINS.includes(q.headers.origin)) return send(403, {});

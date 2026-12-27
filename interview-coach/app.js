@@ -61,6 +61,28 @@ const EXT = 'klgpimhknopmgljiidcgpcainlfmlajc'; let meetOn = false, pulse;
 const post = async (u, b) => { const r = await fetch(u, { method: 'POST', body: JSON.stringify(b) }); if (!r.ok) throw { status: r.status }; return r.json(); };
 const ext = m => new Promise(ok => { try { if (!window.chrome?.runtime?.sendMessage) return ok(null); chrome.runtime.sendMessage(EXT, m, a => { void chrome.runtime.lastError; ok(a || null); }); } catch { ok(null); } });
 const DONE = /\b(that(?:['’]s| is) (?:it|the end|all|everything|my (?:case study|presentation))|i(?:['’]m| am) (?:done|finished)|end of (?:my|the) (?:presentation|case study)|(?:happy to take|do you have|any) (?:any )?questions)\b[^\p{L}]*(?:\p{L}+[^\p{L}]*){0,4}$/iu;
+/* what the interviewer is asked to say next */
+function stepOf(s) {
+  const lastSaid = s.turns.at(-1)?.text || '', late = s.used > s.len * 60000 * 1.1;
+  if (s.phase === 'close') return s.mood === 'Roast' || (s.asks || 0) >= 3 || (words(lastSaid) < 14 && !/\?/.test(lastSaid) && /\b(no|nope|nothing|all good|i(?:['’]m| am) (?:good|fine)|that(?:['’]s| is) (?:all|it)|not really|thank)/i.test(lastSaid)) ? 'bye' : 'askback';
+  return s.q >= s.maxQ || (late && s.q > 1) ? 'close' : s.q === 0 ? 'first' : s.q + 1;
+}
+const askFor = (s, step, hum) => [{ role: 'user', content: Prompts.persona(s) }, ...s.turns.map(t => ({ role: t.who === 'nora' ? 'assistant' : 'user', content: t.text })), { role: 'user', content: Prompts.turn(s, step) + (hum ? ` [You already said "${hum}" out loud, so do not open with an acknowledgement.]` : ' [Open with a short spoken reaction of 2 to 6 words as its own sentence, about the specific thing they just said. Word it differently each time and never repeat an opener.]') }];
+/* a reply that can be spoken sentence by sentence while Claude is still writing it */
+const canStream = () => !!sample?.stream && !meetOn && !set.mute && !tts && nat.state === 'ready';
+const tidyLine = t => t.replace(/[*_#`]/g, '');
+function streamed(msgs) {
+  const f = { key: JSON.stringify(msgs), ctl: new AbortController(), text: '', done: false, err: null, wake: [] }, poke = () => f.wake.splice(0).forEach(w => w());
+  f.at = async i => { for (;;) { const p = lines(tidyLine(f.text).trim(), 5); if (f.done) return p[i]; if (p.length > i + 1) return p[i]; await new Promise(r => f.wake.push(r)); } };
+  sample.stream(msgs, { signal: f.ctl.signal }, t => { f.text += t; poke(); }).then(t => { f.text = t; }, e => { f.err = e; }).finally(() => { f.done = true; poke(); }); return f;
+}
+const sayAs = () => ({ rate: pace(), nat: A.nat, gender: A.gender, voice: myVoice() });
+let ahead = null, tries = 0;
+function getAhead(said) {
+  if (!canStream() || ahead?.said === said || tries > 7) return; ahead?.ctl.abort(); tries++;
+  const s = { ...S, phase: S.phase === 'present' ? 'qa' : S.phase, turns: [...S.turns, { who: 'you', text: said }] }, f = ahead = streamed(askFor(s, stepOf(s), '')); f.said = said;
+  f.at(0).then(t => { if (t && ahead === f && !f.err) fetch('/api/voice', { method: 'POST', body: JSON.stringify({ text: t, ...sayAs(), prep: 1 }) }).catch(() => {}); });
+}
 /* did they just speak to the interviewer? */
 const ASKED = t => { const last = t.trim().split(/(?<=[.!?])\s+/).slice(-2).join(' '); return words(t) < 8 && /\b(hi|hello|hey|hear me|there|good (?:morning|afternoon|evening))\b/i.test(t) || new RegExp(`\\b${A.name}\\b`, 'i').test(last) || /\b(can|could|do|did|are|is|would|should|shall|may|what|how|why|which|where|when|does|have)\b[^.!?]*\b(you|your|i|we start|that make sense|that clear)\b[^.!]*\??$/i.test(last) && (/\?\s*$/.test(last) || !/[.!]\s*$/.test(last)); };
 /* hands-free turns: she answers when you pause, and notices when you ask her something */
@@ -68,9 +90,11 @@ function listenTurns() {
   if (!free() || view !== 'call' || !S || !mic.on || mic.talking || thinking || checking || mic.turning) return;
   const gap = performance.now() - mic.last, said = (mic.buf + ' ' + mic.part).trim(), n = words(said); if (!n) return;
   const act = async f => { mic.turning = true; try { await f(); } finally { mic.turning = false; } };
-  if (S.phase !== 'present') { if (gap > moodOf(S).gap) act(toggleMic); return; }
-  if (gap > 1200 && DONE.test(said)) return act(donePresenting);
-  if (n !== mic.weighed && (gap > 4500 || (gap > 1100 && ASKED(said.slice(-400))))) return weigh(said, n);
+  /* start on the answer as soon as they pause; if they carry on it is thrown away */
+  const over = S.phase !== 'present' || DONE.test(said); if (over && gap > 200 && n > 2) getAhead(said);
+  if (S.phase !== 'present') { if (gap > moodOf(S).gap * (/[.!?]["”’)]?$/.test(said) ? .6 : 1)) act(toggleMic); return; } /* a finished sentence needs a shorter wait */
+  if (gap > 800 && DONE.test(said)) return act(donePresenting);
+  if (n !== mic.weighed && (gap > 4500 || (gap > 700 && ASKED(said.slice(-400))))) return weigh(said, n);
   if (gap > 14000 && n !== S.nudged) { S.nudged = n; act(() => chime('Take your time. Say “I’m done” when you want my questions.')); }
 }
 /* say something while they keep the floor */
@@ -89,7 +113,7 @@ async function weigh(said, n) {
 const MURMUR = { Calm: ['Okay.', 'Right, okay.', 'Got it.'], Joyful: ['Oh, nice.', 'Ooh, okay.'], Impatient: ['Okay.', 'Right.'], Rude: ['Hmm.', 'Right.'], Pressure: ['Okay.', 'Hold on.'], Roast: ['Oh boy.', 'Wow. Okay.'] };
 const floor = () => { paint(); if (free() && !held && view === 'call' && S && !thinking && !mic.on) mic.start(); };
 let held = false; /* they muted themselves on purpose */
-function beat() { if (!pulse) { pulse = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),300)']))); pulse.onmessage = listenTurns; } }
+function beat() { if (!pulse) { pulse = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),100)']))); pulse.onmessage = listenTurns; } }
 async function shareFace() { const p = await fget(picKey()), blob = p?.blob || await (await fetch(A.src)).blob();
   const image = await new Promise(ok => { const f = new FileReader(); f.onload = () => ok(f.result.split(',')[1]); f.readAsDataURL(blob); }); await post('/api/meet/scene', { image, pts: p?.pts || A.pts, mood: moodOf(plan()).face }); }
 function leaveMeet() { meetOn = false; closeEar(); pulse?.terminate(); pulse = null; }
@@ -136,7 +160,7 @@ const voicesFor = () => [...(A.nat === 'India' ? HINDI[A.gender] : []), ...NATUR
 const myVoice = () => set.natBy?.[A.id] || voicesFor()[0][0];
 const sayWav = async b => { const r = await fetch('/api/voice', { method: 'POST', body: JSON.stringify(b) }); if (!r.ok) throw { status: r.status }; return r.arrayBuffer(); };
 /* sentences, with very short ones joined to the next so they keep their rhythm */
-const lines = t => { const out = []; let cur = ''; for (const s of t.split(/(?<=[.!?…]["”’)]*)\s+/)) { cur = cur ? cur + ' ' + s : s; if (cur.length >= (out.length ? 45 : 22)) { out.push(cur); cur = ''; } } if (cur) out.length && cur.length < 22 ? out[out.length - 1] += ' ' + cur : out.push(cur); return out; };
+const lines = (t, min = 22) => { const out = []; let cur = ''; for (const s of t.split(/(?<=[.!?…]["”’)]*)\s+/)) { cur = cur ? cur + ' ' + s : s; if (cur.length >= (out.length ? 45 : min)) { out.push(cur); cur = ''; } } if (cur) out.length && cur.length < 22 ? out[out.length - 1] += ' ' + cur : out.push(cur); return out; };
 async function watchVoice() { if (window.claude) return; const was = nat.state; try { nat = await (await fetch('/api/voice')).json(); } catch { nat = { state: 'off' }; } if (view === 'practice') voiceRow(); if (was !== 'ready' && nat.state === 'ready' && $('#voice')) fillVoices(); if ([nat.state, nat.ears?.state].some(s => ['getting', 'loading'].includes(s))) setTimeout(watchVoice, 2000); }
 function voiceRow() {
   const e = $('#vr'); if (!e) return; const s = nat.state;
@@ -147,7 +171,7 @@ function voiceRow() {
 }
 let speakId = 0, stopSpeak = () => {};
 /* Resolves when the words are spoken, skipped or shown long enough to read */
-async function speak(text) {
+async function speak(text, feed) {
   stopSpeak(); const me = ++speakId; let off = [];
   const finish = ms => { off.forEach(f => f()); if (me === speakId) { face.end(ms); status('idle'); stopSpeak = () => {}; } };
   if (meetOn) {
@@ -176,17 +200,17 @@ async function speak(text) {
   }
   if (!set.mute && !tts && nat.state === 'ready') {
     status('thinking'); let dead = false, src, iv, wake; stopSpeak = () => { dead = true; clearInterval(iv); try { src?.stop(); } catch {} wake?.(); finish(0); };
-    const parts = lines(text), v = { rate: pace(), nat: A.nat, gender: A.gender, voice: myVoice() }, jobs = [], load = i => parts[i] && (jobs[i] ??= sayWav({ text: parts[i], ...v }).then(b => ear().decodeAudioData(b)).catch(() => null));
+    const parts = feed ? [] : lines(text), v = sayAs(), jobs = [], load = i => jobs[i] ??= (async () => { if (feed) parts[i] = await feed.at(i); if (!parts[i]) return 'end'; return sayWav({ text: parts[i], ...v }).then(b => ear().decodeAudioData(b)).catch(() => null); })();
     let spoke = false;
-    for (let i = 0; i < parts.length; i++) {
-      const buf = await load(i); if (dead) return; if (!buf) break; load(i + 1);
+    for (let i = 0; ; i++) {
+      const buf = await load(i); if (dead) return; if (!buf || buf === 'end') break; load(i + 1);
       const c = ear(); await Promise.race([c.resume(), new Promise(r => setTimeout(r, 400))]); if (dead) return; if (c.state !== 'running') break;
       src = c.createBufferSource(); src.buffer = buf; src.connect(c.destination); face.begin(parts[i]); face.msPer = buf.duration * 1000 / Math.max(1, face.tr.len); status('speaking');
       const t0 = c.currentTime; iv = setInterval(() => face.seek((c.currentTime - t0) * 1000), 100); spoke = true;
       await new Promise(r => { wake = r; src.onended = r; src.start(); }); clearInterval(iv); if (dead) return; face.end(0);
-      if (i < parts.length - 1) { await new Promise(r => { wake = r; setTimeout(r, 60 + Math.random() * 160); }); if (dead) return; }
+      if (feed || i < parts.length - 1) { await new Promise(r => { wake = r; setTimeout(r, 60 + Math.random() * 160); }); if (dead) return; }
     }
-    finish(0); if (spoke) return; if (me !== speakId) return;
+    finish(0); if (spoke) return; if (me !== speakId) return; if (feed) { while (!feed.done) await feed.at(99); text = tidyLine(feed.text).trim(); }
   }
   if (!set.mute && !ttsRefused && window.speechSynthesis?.getVoices().length) {
     const ss = speechSynthesis, u = new SpeechSynthesisUtterance(text); u.rate = pace();
@@ -225,7 +249,7 @@ async function sendEar(flush) {
   const e = ear16; if (!e) return; while (e.job) await e.job;
   const body = new Blob(e.left), q = [e.fresh && 'reset', flush && 'flush'].filter(Boolean).join('&'); e.left = []; e.fresh = false;
   e.job = (async () => { try { const r = await fetch('/api/hear?' + q, { method: 'POST', body }); if (!r.ok) throw 0; const d = await r.json(); e.bad = 0;
-    if (!flush) mic.talking = d.talking; if (d.talking || d.lines.length) mic.last = performance.now(); for (const l of d.lines) mic.final(' ' + l); if (!d.lines.length && mic.on) mic.ui();
+    if (!flush) mic.talking = d.talking; if (d.talking) mic.last = performance.now(); else if (d.lines.length) mic.last = Math.max(mic.last, performance.now() - 600); for (const l of d.lines) mic.final(' ' + l); if (!d.lines.length && mic.on) mic.ui();
   } catch { if (++e.bad > 5 || !e.bad) { e.bad = 0; toast('Lost the connection to the listening model. Restart the coach in Terminal.'); } } })();
   await e.job; e.job = null; if (!flush && e.left.length && mic.on) sendEar();
 }
@@ -405,6 +429,7 @@ function start() {
   call();
 }
 async function call(resumed) {
+  if (!window.claude) fetch('/api/warm', { method: 'POST' }).catch(() => {});
   meetAgent(S); view = 'call'; held = false; beat(); tellTerm(meetOn ? 'Interview started in Google Meet' : 'Interview started'); $('#bar').hidden = true; pdf = null; slideN = 1; checking = false;
   const blob = await fget('deck-' + S.slot); if (blob) try { pdf = await openPdf(blob); } catch {}
   app.innerHTML = `<div class="meet ${pdf ? 'sharing' : ''}">
@@ -510,14 +535,20 @@ async function maybeCut() {
 
 /* Nora's next line */
 async function next() {
-  const me = S, late = S.used > S.len * 60000 * 1.1; let step;
-  const lastSaid = S.turns.at(-1)?.text || '';
-  if (S.phase === 'close') step = roasting() || (S.asks = (S.asks || 0) + 1) > 3 || (words(lastSaid) < 14 && !/\?/.test(lastSaid) && /\b(no|nope|nothing|all good|i(?:['’]m| am) (?:good|fine)|that(?:['’]s| is) (?:all|it)|not really|thank)/i.test(lastSaid)) ? 'bye' : 'askback'; else if (S.q >= S.maxQ || (late && S.q > 1)) step = 'close'; else step = S.q === 0 ? 'first' : S.q + 1;
+  const me = S, step = stepOf(S); if (S.phase === 'close') S.asks = (S.asks || 0) + 1; tries = 0;
   const ctl = thinking = { ctl: new AbortController() }; paint();
   const hum = meetOn && step !== 'bye' ? (l => l[S.turns.length % l.length])(MURMUR[S.mood] || MURMUR.Calm) : '';
   const hummed = hum ? speak(hum).then(() => { if (thinking === ctl) status('thinking'); }) : null;
-  const msgs = [{ role: 'user', content: Prompts.persona(S) }, ...S.turns.map(t => ({ role: t.who === 'nora' ? 'assistant' : 'user', content: t.text })), { role: 'user', content: Prompts.turn(S, step) + (hum ? ` [You already said "${hum}" out loud, so do not open with an acknowledgement.]` : '') }];
+  const msgs = askFor(S, step, hum); let f = ahead; ahead = null; if (f && (f.err || !canStream() || f.key !== JSON.stringify(msgs))) { f.ctl.abort(); f = null; }
   try {
+    if (canStream()) {
+      f ||= streamed(msgs); ctl.ctl.signal.addEventListener('abort', () => f.ctl.abort()); if (ctl.ctl.signal.aborted) f.ctl.abort();
+      const first = await f.at(0); if (S !== me || thinking !== ctl) return; if (!first) throw f.err || { code: 'upstream_error' };
+      if (step === 'close') S.phase = 'close'; else if (step !== 'bye') S.q++;
+      const turn = { who: 'nora', phase: S.phase, text: first }; S.turns.push(turn); thinking = null; paint();
+      const grow = (async () => { for (let i = 1; ; i++) { const p = await f.at(i); if (S !== me) return; turn.text = tidyLine(f.text).trim(); if (!p) break; turn.text = lines(turn.text, 5).slice(0, i + 1).join(' '); if (S.turns.at(-1) === turn) paint(); } saveDraft(); if (S.turns.at(-1) === turn) paint(); })();
+      await speak(first, f); await grow; if (S !== me || S.turns.at(-1) !== turn) return; if (step === 'bye') finish(); else floor(); return;
+    }
     const say = (await ask(msgs, { signal: ctl.ctl.signal })).replace(/[*_#`]/g, '').trim();
     await hummed; if (S !== me) return;
     if (step === 'close') S.phase = 'close'; else if (step !== 'bye') S.q++;
@@ -640,6 +671,10 @@ async function localClaude() {
   const fn = async (input, o = {}) => { let r; const images = await Promise.all([...(o.images || [])].map(b64));
     try { r = await fetch('/api/ask', { method: 'POST', signal: o.signal, body: JSON.stringify({ input, images, tier: o.modelTier }) }); } catch { throw { code: o.signal?.aborted ? 'cancelled' : 'no_claude' }; }
     const d = await r.json().catch(() => ({})); if (!r.ok) throw { code: d.code || 'upstream_error' }; return { text: d.text }; };
+  fn.stream = async (input, o, on) => { let r, left = '', end; try { r = await fetch('/api/ask', { method: 'POST', signal: o.signal, body: JSON.stringify({ input, stream: true }) }); if (!r.ok) throw 0;
+      const rd = r.body.pipeThrough(new TextDecoderStream()).getReader(); for (;;) { const { value, done } = await rd.read(); if (done) break; const a = (left + value).split('\n'); left = a.pop(); for (const l of a) { const x = JSON.parse(l); if (x.t) on(x.t); else end = x; } } }
+    catch { throw { code: o.signal?.aborted ? 'cancelled' : 'no_claude' }; }
+    if (!end?.text) throw { code: end?.code || 'upstream_error' }; return end.text; };
   fn.json = async (i, o) => { const { text } = await fn(i, o); try { return JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); } catch { throw { code: 'invalid_json' }; } };
   fn.limits = async () => ({ images: { maxCount: 6 } }); return fn;
 }
