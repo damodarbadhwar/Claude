@@ -1,0 +1,441 @@
+{
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const words = t => (t.match(/[\p{L}\p{N}'’-]+/gu) || []).length;
+const mmss = ms => { const s = Math.max(0, Math.round(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const day = t => new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+const app = $('#app'), stage = $('#stage'), dlg = $('#dlg');
+let toastT; const toast = m => { const t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 6500); };
+const ls = { get(k, d) { try { return JSON.parse(localStorage.getItem('ic.' + k)) ?? d; } catch { return d; } }, set(k, v) { try { v == null ? localStorage.removeItem('ic.' + k) : localStorage.setItem('ic.' + k, JSON.stringify(v)); } catch {} } };
+
+/* ---------- capabilities ---------- */
+const use = async n => { try { return window.claude?.use ? await window.claude.use(n) : null; } catch { return null; } };
+let sample = null, tts = null, dict = null, imgLimit = 0, sampleP;
+const errText = e => ({
+  not_granted: 'Claude access is off for this page. Turn it on in the page’s Permissions menu, then try again.',
+  sampling_disabled: 'Claude isn’t available on this account.', session_expired: 'You’ve been signed out. Sign in and try again.',
+  rate_limited: 'You’ve hit a usage limit. Wait a little, then try again.', no_claude: 'Nora can’t reach Claude Code. Check it’s installed, then restart the app.', login: 'Claude Code isn’t signed in. Run “claude” in a terminal, sign in, then try again.',
+}[e?.code] || 'Something went wrong reaching Claude. Try again.');
+async function ask(input, opts = {}, json) {
+  await sampleP; if (!sample) throw { code: 'no_claude' };
+  return json ? sample.json(input, { cache: false, ...opts }) : (await sample(input, { cache: false, ...opts })).text;
+}
+
+/* ---------- storage: private db when signed in, this browser otherwise ---------- */
+const DEF = { slot: 'c1', style: 'After I finish', tone: 'Neutral', len: 20, role: 'Lead UX designer', jd: '', voice: 'airy', rate: '1', mute: false, view: 'video' };
+const set = { ...DEF, ...ls.get('set', {}) };
+const saveSet = () => ls.set('set', set);
+let col = null, docs = ls.get('docs', {});
+async function openStore() {
+  const [db, user] = await Promise.all([use('db'), use('user')]);
+  if (!db || !user) return;
+  try {
+    const id = await user.id(); if (!id) return;
+    const c = db.collection('data/users/' + id), snap = await c.get();
+    const got = {}; snap.docs.forEach(d => got[d.id] = d.data());
+    for (const [k, v] of Object.entries(docs)) if (!got[k] && v._local) { const { _local, ...x } = v; await c.doc(k).set(x); got[k] = x; }
+    docs = got; col = c; ls.set('docs', docs);
+  } catch (e) { console.warn('store', e); }
+}
+async function put(id, v) {
+  docs[id] = col ? v : { ...v, _local: true }; ls.set('docs', docs);
+  if (col) try { await col.doc(id).set(v); } catch { docs[id] = { ...v, _local: true }; ls.set('docs', docs); toast('Saved in this browser only. It will sync next time you open the page.'); }
+}
+async function drop(id) { delete docs[id]; ls.set('docs', docs); if (col) try { await col.doc(id).delete(); } catch { toast('Couldn’t delete it from your account. Try again.'); } }
+const caseOf = id => docs[id] || { title: '', notes: '', deck: '' };
+const caseName = id => caseOf(id).title || (id === 'c1' ? 'Case study 1' : 'Case study 2');
+const sessions = () => Object.entries(docs).filter(([, d]) => d.kind === 'session' && d.report).map(([id, d]) => ({ id, ...d })).sort((a, b) => a.at - b.at);
+
+/* PDF decks and a custom portrait stay in this browser */
+const idb = (mode, fn) => new Promise((ok, no) => { const r = indexedDB.open('ic', 1); r.onupgradeneeded = () => r.result.createObjectStore('f'); r.onerror = () => no(r.error);
+  r.onsuccess = () => { const q = fn(r.result.transaction('f', mode).objectStore('f')); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); }; });
+const fget = k => idb('readonly', s => s.get(k)).catch(() => null), fput = (k, v) => idb('readwrite', s => s.put(v, k)).catch(() => toast('This browser won’t keep the file. You’ll need to add it again next time.')), fdel = k => idb('readwrite', s => s.delete(k)).catch(() => {});
+
+/* ---------- face and voice ---------- */
+const face = new Portrait($('#face'));
+async function loadFace() { const p = await fget('portrait'); try { if (p) return await face.load(URL.createObjectURL(p.blob), p.pts); } catch {} await face.load(NORA.src, NORA.pts); }
+const status = (mode, text = '') => { face.mode = mode; stage.dataset.mode = mode; $('#status').textContent = text; };
+let speakId = 0, stopSpeak = () => {};
+/* Resolves when the words are spoken, skipped or shown long enough to read */
+async function speak(text) {
+  stopSpeak(); const me = ++speakId; let off = [];
+  const finish = ms => { off.forEach(f => f()); if (me === speakId) { face.end(ms); status('idle'); stopSpeak = () => {}; } };
+  if (!set.mute && tts) {
+    status('thinking');
+    const begin = () => { if (me === speakId && !face.live) { face.begin(text); status('speaking'); } };
+    off = [tts.onState(e => e.state === 'speaking' && begin()), tts.onPosition(e => { begin(); face.seek(e.ms); })];
+    stopSpeak = () => { tts.stop().catch(() => {}); finish(0); };
+    try { const r = await tts.speak(text.slice(0, 2000), { voice: set.voice, rate: +set.rate, language: 'en' }); finish(r.playedMs); return; }
+    catch (e) { finish(0);
+      if (me !== speakId || e.code === 'stopped') return;
+      if (['not_granted', 'unavailable'].includes(e.code)) { tts = null; ttsRefused = e.code === "not_granted"; toast('Voice is off here, so read along instead.'); } else if (e.code !== 'busy') toast('Voice dropped out for that line. It’s written below.');
+      return; }
+  }
+  if (!set.mute && !ttsRefused && window.speechSynthesis?.getVoices().length) {
+    const ss = speechSynthesis, u = new SpeechSynthesisUtterance(text); u.rate = +set.rate;
+    u.voice = sysVoice(); if (u.voice) u.lang = u.voice.lang;
+    await new Promise(done => { let t0 = 0, iv, over = 0; const fin = () => { if (over++) return; clearInterval(iv); finish(t0 ? performance.now() - t0 : 0); done(); };
+      u.onstart = () => { t0 = performance.now(); face.begin(text); status('speaking'); iv = setInterval(() => face.seek(performance.now() - t0), 100); };
+      u.onend = u.onerror = fin; stopSpeak = () => { ss.cancel(); fin(); }; ss.cancel(); ss.speak(u); setTimeout(() => { if (!t0 && !over) { ss.cancel(); fin(); } }, 5000); });
+    return;
+  }
+  /* no voice: mouth the words at reading pace */
+  await new Promise(done => { const t0 = performance.now(); face.msPer = 60; face.begin(text); status('speaking');
+    const iv = setInterval(() => { const t = performance.now() - t0; face.seek(t); if (t > face.tr.len * 60) fin(); }, 100);
+    const fin = () => { clearInterval(iv); finish(0); done(); }; stopSpeak = fin; });
+}
+let ttsRefused = false;
+const enVoices = () => (window.speechSynthesis?.getVoices() || []).filter(v => /^en/i.test(v.lang)).sort((a, b) => b.localService - a.localService);
+const sysVoice = () => { const v = enVoices(); return v.find(x => x.name === set.sys) || v.find(x => /(ava|zoe|samantha|serena|karen|moira|aria|jenny|zira).*(premium|enhanced|natural)/i.test(x.name)) || v.find(x => /samantha|karen|moira|aria|jenny|zira|female/i.test(x.name)) || v[0] || null; };
+function fillVoices() { if (tts) return; const v = enVoices(), pick = sysVoice(); if (!v.length) return; $('#voice').innerHTML = v.map(x => `<option value="${esc(x.name)}">${esc(x.name)}</option>`).join(''); $('#voice').value = pick.name; }
+if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => fillVoices();
+
+/* ---------- microphone: Claude dictation first, browser speech as backup ---------- */
+const mic = {
+  on: false, buf: '', part: '', ms: 0, t0: 0, sr: null, ui() {}, ended() {},
+  get can() { return !!(dict || window.SpeechRecognition || window.webkitSpeechRecognition) && !this.dead; },
+  begun() { this.on = true; this.t0 = performance.now(); this.ui(); },
+  halt(reason) { if (!this.on) return; this.on = false; this.ms += performance.now() - this.t0; this.part = ''; this.ui(); if (reason) this.ended(reason); },
+  /* must run directly inside a click or key press */
+  start() {
+    if (this.on || this.busy) return; stopSpeak();
+    if (dict) { this.busy = true;
+      return dict.start().then(() => { this.busy = false; if (dict.active()) this.begun(); }, e => { this.busy = false;
+        if (e.code === 'unavailable') { dict = null; toast('Dictation isn’t available here. Tap the mic again to use your browser’s, or type.'); }
+        else if (e.code === 'not_granted') { this.dead = true; toast('Microphone is blocked. Allow it in the page’s Permissions menu, or type your answers.'); }
+        else if (e.code !== 'stopped' && e.code !== 'dismissed') toast('The mic didn’t start. Tap it again.'); this.ui(); }); }
+    const R = window.SpeechRecognition || window.webkitSpeechRecognition; if (!R) return;
+    const r = this.sr = new R(); r.continuous = r.interimResults = true; r.lang = navigator.language?.startsWith('en') ? navigator.language : 'en-US';
+    r.onresult = e => { let p = ''; for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript; if (e.results[i].isFinal) this.final(' ' + t.trim()); else p += t; } this.part = p; this.ui(); };
+    r.onerror = e => { if (['not-allowed', 'audio-capture', 'service-not-allowed'].includes(e.error)) { this.dead = true; this.halt(); toast('Voice input isn’t available here. Type your answers instead.'); this.ui(); } };
+    r.onend = () => { this.srEnd?.(); if (this.on && this.sr === r) try { r.start(); } catch { this.halt('upstream_error'); } };
+    try { r.start(); this.begun(); } catch { toast('The mic didn’t start. Tap it again.'); }
+  },
+  final(t) { this.buf += t; this.ui(); this.heard?.(); },
+  async stop() {
+    if (!this.on) return;
+    if (this.sr) { const r = this.sr; this.halt(); await new Promise(ok => { this.srEnd = ok; r.stop(); setTimeout(ok, 1500); }); this.srEnd = null; this.sr = null; }
+    else { this.stopping = true; try { await dict.stop(); } catch {} this.stopping = false; this.halt(); }
+  },
+  take() { const o = { text: this.buf.trim(), ms: Math.round(this.ms) }; this.buf = this.part = ''; this.ms = 0; return o; },
+};
+function wireDict() {
+  dict.onPartial(e => { mic.part = e.text; mic.ui(); }); dict.onFinal(e => mic.final(e.text));
+  dict.onState(e => { if (e.state === 'idle' && mic.on && !mic.stopping) mic.halt(e.reason); });
+}
+
+/* ---------- router ---------- */
+let S = null, view = '';           /* S: the live interview, plain JSON */
+function nav() {
+  if (S && !S.done) return;
+  const h = location.hash.slice(1); if (h === 'app') { app.tabIndex = -1; return app.focus(); } stopSpeak(); if (mic.on) mic.stop().then(() => mic.take());
+  mic.ended = () => {}; mic.heard = null;
+  if (h === 'progress') progress(); else if (docs[h]?.report) report(h); else practice();
+  $$('nav a').forEach(a => a.toggleAttribute('aria-current', a.hash === '#' + (view === 'practice' ? 'practice' : 'progress')));
+  scrollTo(0, 0); if (nav.ran) { const h1 = $('h1', app); if (h1) { h1.tabIndex = -1; h1.focus({ preventScroll: true }); } } nav.ran = 1;
+}
+addEventListener('hashchange', nav);
+const go = h => location.hash === '#' + h ? nav() : location.hash = h;
+const seat = (sel, cls) => { stage.className = 'stage ' + cls + (set.view === 'voice' && !cls ? ' voice' : ''); $(sel).append(stage); $('#menu').hidden = true; };
+
+/* ---------- practice ---------- */
+const opts = (name, list) => `<div class="opts">${list.map(([v, l]) => `<label><input type="radio" name="${name}" value="${esc(v)}" ${String(set[name]) === String(v) ? 'checked' : ''}><span>${esc(l)}</span></label>`).join('')}</div>`;
+function practice() {
+  view = 'practice'; $('#bar').hidden = false;
+  const draft = ls.get('draft'), last = sessions().at(-1);
+  app.innerHTML = `${draft?.turns?.some(t => t.who === 'you') ? `<div class="banner row between"><p><b>Unfinished interview</b> on ${esc(draft.caseTitle)}, ${mmss(draft.used)} in.</p><div class="row"><button class="btn sml" id="d-go">Resume</button><button class="btn alt sml" id="d-score">Score it</button><button class="link" id="d-no">Discard</button></div></div>` : ''}
+  <div class="home"><div class="left"><div id="seat"></div>
+    <div><h1>Present your work to Nora</h1><p class="soft" style="margin-top:10px;max-width:56ch">She’s the hiring manager while you talk. When it ends she turns coach: your score, what to fix, and how you compare with last time.</p></div>
+    <div class="row"><button class="btn alt sml" id="portrait">Change her photo</button>${last ? `<a class="link sm" style="padding:10px 0" href="#${last.id}">Last score ${last.report.overall}, ${day(last.at)}</a>` : ''}</div></div>
+  <form class="card setup">
+    <fieldset><legend>What are you presenting?</legend>${['c1', 'c2'].map(id => { const c = caseOf(id), n = words((c.notes || '') + ' ' + (c.deck || ''));
+      return `<div class="case"><label><input type="radio" name="slot" value="${id}" ${set.slot === id ? 'checked' : ''}><b>${esc(caseName(id))}</b><span class="soft sm">${n ? `${c.pages ? c.pages + ' slides, ' : ''}Nora has read ${n.toLocaleString()} words` : 'Nothing added yet'}</span></label><button type="button" data-edit="${id}" aria-label="${n ? 'Edit' : 'Add'} ${esc(caseName(id))}">${n ? 'Edit' : 'Add'}</button></div>`; }).join('')}</fieldset>
+    <fieldset><legend>When does she ask questions?</legend>${opts('style', [['After I finish', 'After I finish'], ['Interrupts', 'She interrupts']])}</fieldset>
+    <fieldset><legend>How is she today?</legend>${opts('tone', [['Friendly', 'Friendly'], ['Neutral', 'Neutral'], ['Tough', 'Tough']])}</fieldset>
+    <fieldset><legend>How long?</legend>${opts('len', [[10, '10 min'], [20, '20 min'], [30, '30 min']])}</fieldset>
+    <div><label class="lab" for="role">Role you’re going for</label><input type="text" id="role" value="${esc(set.role)}" maxlength="140"></div>
+    <details ${set.jd ? 'open' : ''}><summary>Add the job description</summary><label class="lab sm" for="jd">Paste it here and she’ll interview against it</label><textarea id="jd">${esc(set.jd)}</textarea></details>
+    <button class="btn" id="start" type="submit">Start interview</button>
+  </form></div>`;
+  seat('#seat', 'preview'); status('idle');
+  $$('.setup input[type=radio]').forEach(i => i.onchange = () => { set[i.name] = i.name === 'len' ? +i.value : i.value; saveSet(); });
+  $('#role').oninput = e => { set.role = e.target.value; saveSet(); }; $('#jd').oninput = e => { set.jd = e.target.value; saveSet(); };
+  $$('[data-edit]').forEach(b => b.onclick = () => editCase(b.dataset.edit)); $('#portrait').onclick = editPortrait;
+  $('.setup').onsubmit = e => { e.preventDefault(); start(); };
+  if ($('#d-go')) { $('#d-go').onclick = () => { S = draft; call(true); }; $('#d-score').onclick = () => { S = draft; finish(); }; $('#d-no').onclick = () => { ls.set('draft', null); practice(); }; }
+}
+
+/* ---------- case study editor ---------- */
+if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdf.worker.min.js';
+const openPdf = async blob => pdfjsLib.getDocument({ data: await blob.arrayBuffer() }).promise;
+async function pageCanvas(pdf, n, maxW, maxH) { const pg = await pdf.getPage(n), v = pg.getViewport({ scale: 1 }), k = Math.min(maxW / v.width, maxH / v.height), vp = pg.getViewport({ scale: k });
+  const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height; await pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise; return c; }
+async function readDeck(pdf, say, signal) {
+  const total = Math.min(pdf.numPages, 60); let out = '';
+  for (let i = 1; i <= total; i++) { const t = await (await pdf.getPage(i)).getTextContent(); out += `Slide ${i}: ${t.items.map(x => x.str).join(' ').replace(/\s+/g, ' ').trim()}\n`; }
+  await sampleP;
+  if (!sample || !imgLimit) return out;
+  const step = Math.min(imgLimit, 6), notes = [], upto = Math.min(total, 36);
+  for (let a = 1; a <= upto; a += step) { const b = Math.min(upto, a + step - 1); say(`Nora is looking at slides ${a} to ${b} of ${upto}…`); const blobs = [];
+    for (let i = a; i <= b; i++) { const c = await pageCanvas(pdf, i, 1400, 1400); blobs.push(await new Promise(r => c.toBlob(r, 'image/jpeg', .85))); }
+    try { notes.push((await sample(Prompts.slides(a, b), { images: blobs, signal })).text); } catch (e) { if (e.code === 'cancelled') throw e; toast(errText(e) + ' She only has the text of the slides for now.'); return out; } }
+  return notes.join('\n') + (total > upto ? '\n' + out.split('\n').slice(upto).join('\n') : '');
+}
+function editCase(id) {
+  const c = { ...caseOf(id) }; let ctl, file = null, busy = false;
+  dlg.innerHTML = `<form class="form" method="dialog"><h2>${esc(caseName(id))}</h2>
+    <div><label class="lab" for="ct">Title</label><input type="text" id="ct" maxlength="120" value="${esc(c.title)}" placeholder="Checkout redesign for hosts"></div>
+    <div><label class="drop"><input type="file" id="cf" accept="application/pdf"><b id="cfn">${c.pages ? `Deck added, ${c.pages} slides. Choose another PDF to replace it` : 'Choose your deck as a PDF'}</b><br><span class="soft sm" id="cfs">You’ll flip through it on the call. Figma: File, Export frames to PDF.</span></label></div>
+    <div><label class="lab" for="cn">Notes or script</label><textarea id="cn" placeholder="Problem, your role, key decisions, results, anything the deck doesn’t say">${esc(c.notes)}</textarea></div>
+    <p class="soft sm">The PDF stays in this browser. Claude reads the slides and notes so Nora can ask about them.</p>
+    <div class="row between"><button type="button" class="link" id="cx">Cancel</button><button type="submit" class="btn" id="cs">Save</button></div></form>`;
+  dlg.showModal();
+  const say = t => { const e = $('#cfs', dlg); if (e) e.textContent = t; };
+  $('#cx').onclick = () => { ctl?.abort(); dlg.close(); };
+  $('#cf').onchange = async e => { const f = e.target.files[0]; if (!f) return; busy = true; $('#cs').disabled = true; ctl = new AbortController(); say('Opening the PDF…');
+    try { const pdf = await openPdf(f); $('#cfn').textContent = `${f.name}, ${pdf.numPages} slides`; c.deck = await readDeck(pdf, say, ctl.signal); c.pages = pdf.numPages; file = f; say('Done. Nora has read your slides.');
+      if (!$('#ct').value) $('#ct').value = f.name.replace(/\.pdf$/i, '').slice(0, 120); }
+    catch (x) { if (x.code !== 'cancelled') say('That PDF wouldn’t open. Export it again without a password and retry.'); }
+    busy = false; if ($('#cs')) $('#cs').disabled = false; };
+  dlg.oncancel = () => ctl?.abort();
+  $('form', dlg).onsubmit = async e => { e.preventDefault(); if (busy) return; if (file) await fput('deck-' + id, file);
+    await put(id, { kind: 'case', title: $('#ct').value.trim(), notes: $('#cn').value.slice(0, 40000), deck: (c.deck || '').slice(0, 60000), pages: c.pages || 0 }); set.slot = id; saveSet(); dlg.close(); practice(); };
+}
+
+/* ---------- portrait ---------- */
+function editPortrait() {
+  const ask4 = ['the centre of the eye on the left', 'the centre of the eye on the right', 'the left corner of the mouth', 'the right corner of the mouth']; let blob = null, pts = [];
+  dlg.innerHTML = `<div class="form"><h2>Change her photo</h2><p>Use a front-facing portrait with the eyes open and mouth closed. An AI-generated face or your own photo works. Don’t use someone else without their OK.</p>
+    <label class="drop"><input type="file" id="pf" accept="image/*"><b>Choose a photo</b></label><p id="ph" class="lab" hidden></p><div class="mark" id="pm" hidden></div>
+    <div class="row between"><button class="link" id="pr">Use the original Nora</button><div class="row"><button class="btn alt sml" id="px">Cancel</button><button class="btn sml" id="ps" disabled>Use photo</button></div></div></div>`;
+  dlg.showModal(); const hint = () => { $('#ph').hidden = false; $('#ph').textContent = pts.length < 4 ? `Tap ${ask4[pts.length]}.` : 'All set. Tap the photo to start over.'; $('#ps').disabled = pts.length < 4; };
+  $('#pf').onchange = e => { blob = e.target.files[0]; if (!blob) return; pts = []; $('#pm').innerHTML = '<img alt="Your chosen portrait">'; $('#pm img').src = URL.createObjectURL(blob); $('#pm').hidden = false; hint(); };
+  $('#pm').onclick = e => { const r = $('#pm').getBoundingClientRect(); if (pts.length === 4) { pts = []; $$('#pm i').forEach(i => i.remove()); } const p = [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; pts.push(p);
+    const i = document.createElement('i'); i.style.left = p[0] * 100 + '%'; i.style.top = p[1] * 100 + '%'; $('#pm').append(i); hint(); };
+  $('#px').onclick = () => dlg.close(); $('#pr').onclick = async () => { await fdel('portrait'); await loadFace(); dlg.close(); };
+  $('#ps').onclick = async () => { await fput('portrait', { blob, pts }); await loadFace(); dlg.close(); };
+}
+
+/* ---------- the call ---------- */
+const PH = [['present', 'Present'], ['qa', 'Questions'], ['close', 'Your turn to ask']];
+let pdf = null, slideN = 1, clock, tick, cutAt = 0, checking = false, thinking = null;
+const saveDraft = () => S && ls.set('draft', S);
+function start() {
+  const c = caseOf(set.slot);
+  S = { at: Date.now(), slot: set.slot, caseTitle: caseName(set.slot), caseText: [c.notes, c.deck].filter(Boolean).join('\n\n'), style: set.style, tone: set.tone, len: set.len, role: set.role, jd: set.jd,
+    maxQ: { 10: 4, 20: 7, 30: 10 }[set.len], phase: 'present', q: 0, cuts: 0, used: 0, turns: [] };
+  const title = c.title ? `your case study, ${c.title}` : 'your case study';
+  const hi = { Friendly: 'Hi, I’m Nora, I lead design here. Really nice to meet you.', Neutral: 'Hi, I’m Nora, I lead the design team here. Thanks for making the time.', Tough: 'Hi, Nora Ellis, I run design here. Let’s get into it.' }[S.tone];
+  S.turns.push({ who: 'nora', phase: 'present', text: `${hi} We’ve got about ${S.len} minutes. Walk me through ${title}. ${S.style === 'Interrupts' ? 'I’ll jump in when something catches my ear.' : 'I’ll hold my questions until you’re done.'} Start whenever you’re ready.` });
+  call();
+}
+async function call(resumed) {
+  view = 'call'; $('#bar').hidden = true; pdf = null; slideN = 1; checking = false;
+  const blob = await fget('deck-' + S.slot); if (blob) try { pdf = await openPdf(blob); } catch {}
+  app.innerHTML = `<div class="call ${pdf ? 'deck' : ''}">
+    ${pdf ? `<div class="side"><div class="slide" id="slide"></div><div class="row between"><button class="btn alt sml" id="s-p">Previous</button><span id="s-n" class="soft"></span><button class="btn alt sml" id="s-x">Next</button></div></div>` : ''}
+    <div class="side"><div class="who"><div><h1>Nora Ellis</h1><p class="soft sm">Hiring manager</p></div><span class="timer" id="time"></span></div>
+      <div id="seat"></div><ol class="steps">${PH.map(p => `<li data-p="${p[0]}">${p[1]}</li>`).join('')}</ol>
+      <p class="cap" id="cap" aria-live="polite"></p><p class="live" id="live"></p>
+      <div class="row" id="acts"></div>
+      <details id="typebox"><summary>Type instead</summary><form class="say"><textarea id="ty" aria-label="Your answer"></textarea><button class="btn sml">Send</button></form></details>
+      <details><summary>Transcript</summary><ul class="log" id="log"></ul></details></div></div>`;
+  seat('#seat', ''); scrollTo(0, 0);
+  if (pdf) { $('#s-p').onclick = () => slide(-1); $('#s-x').onclick = () => slide(1); slide(0); }
+  $('.say').onsubmit = e => { e.preventDefault(); const t = $('#ty').value.trim(); if (!t || thinking) return; $('#ty').value = ''; stopSpeak(); S.phase === 'present' ? (addYou(t, 0), paint()) : reply(t, 0); };
+  clearInterval(clock); tick = performance.now(); clock = setInterval(() => { if (!S) return clearInterval(clock); const n = performance.now(); S.used += n - tick; tick = n; const e = $('#time'); if (e) { e.textContent = `${mmss(S.used)} of ${S.len}:00`; } }, 500);
+  mic.take(); mic.ui = paint; mic.ended = micEnded; mic.heard = maybeCut;
+  if (!mic.can) $('#typebox').open = true;
+  paint(); saveDraft();
+  const last = S.turns.filter(t => t.who === 'nora').at(-1);
+  if (resumed && S.turns.at(-1).who === 'you' && S.phase !== 'present') next(); else { await speak(last.text); paint(); }
+}
+async function slide(d) { if (!pdf) return; slideN = Math.min(pdf.numPages, Math.max(1, slideN + d)); const n = slideN, c = await pageCanvas(pdf, n, 1920, 1080); if (n !== slideN || !$('#slide')) return; $('#slide').replaceChildren(c); $('#s-n').textContent = `${n} of ${pdf.numPages}`; $('#s-p').disabled = n === 1; $('#s-x').disabled = n === pdf.numPages; }
+function paint() {
+  if (view !== 'call' || !S || !$('#cap')) return;
+  const nora = S.turns.filter(t => t.who === 'nora').at(-1), m = $('#mic'), present = S.phase === 'present';
+  $('#cap').textContent = thinking ? '' : nora.text;
+  $$('.steps li').forEach((li, i) => { const at = PH.findIndex(p => p[0] === S.phase); li.className = i === at ? 'now' : i < at ? 'did' : ''; });
+  m.classList.toggle('on', mic.on); m.classList.toggle('ready', !mic.on && !thinking); m.disabled = !mic.can || !!thinking; m.setAttribute('aria-label', mic.on ? 'Stop talking' : 'Start talking');
+  if (mic.on) status('listening', present ? 'Listening' : 'Listening, tap when done'); else if (thinking) status('thinking', 'Thinking'); else if (stage.dataset.mode === 'listening') status('idle');
+  const live = $('#live');
+  if (mic.on || mic.buf) { const t = mic.buf.trim().slice(-260), e = document.createElement('em'); e.textContent = ' ' + mic.part; live.replaceChildren(t, e); if (!t && !mic.part) live.textContent = 'Go ahead, she’s listening.'; }
+  else if (thinking) live.innerHTML = '<span class="dots" role="status" aria-label="Nora is thinking"><i></i><i></i><i></i></span>'; else live.textContent = !mic.can ? 'Type your answer below.' : present ? (S.turns.some(t => t.who === 'you') ? 'Paused. Tap the mic to carry on, or finish when you’re done.' : 'Tap the mic or press Space to start presenting.') : 'Tap the mic or press Space to answer.';
+  const has = S.turns.some(t => t.who === 'you') || mic.buf.trim(), a = $('#acts');
+  const want = thinking?.failed ? 'retry' : present && has ? 'done' : '';
+  if (a.dataset.w !== want) { a.dataset.w = want; a.innerHTML = want === 'done' ? '<button class="btn sml">I’m done presenting</button>' : want === 'retry' ? '<button class="btn sml">Try again</button>' : ''; if (want) $('button', a).onclick = want === 'done' ? donePresenting : () => next(); }
+  $('#log').innerHTML = S.turns.map(t => `<li><b>${t.who === 'nora' ? 'Nora' : 'You'}</b><p>${esc(t.text)}</p></li>`).join('');
+}
+const addYou = (text, ms) => { if (text) S.turns.push({ who: 'you', phase: S.phase, text, ms }); saveDraft(); };
+async function toggleMic() {
+  if (view === 'report') return coachMic();
+  if (view !== 'call' || thinking) return;
+  if (!mic.on) { mic.start(); return; }
+  await mic.stop(); const { text, ms } = mic.take();
+  if (S.phase === 'present') { addYou(text, ms); paint(); } else if (text) reply(text, ms); else { paint(); toast('I didn’t catch that. Tap the mic and try again.'); }
+}
+function micEnded(reason) {
+  const { text, ms } = mic.take(); if (!S) return;
+  if (S.phase === 'present') addYou(text, ms); else if (text) { mic.buf = text; mic.ms = ms; }
+  paint(); toast({ hidden: 'The mic stopped because you left this tab. Tap it to carry on.', time_limit: 'The mic timed out. Tap it to carry on.', viewer_stopped: 'Mic paused. Tap it to carry on.' }[reason] || 'The mic dropped out. Tap it to carry on.');
+}
+async function donePresenting() { const b = $('#acts button'); if (b) b.disabled = true; await mic.stop(); const { text, ms } = mic.take(); addYou(text, ms); S.phase = 'qa'; cutAt = 0; next(); }
+function reply(text, ms) { addYou(text, ms); next(); }
+
+/* Nora cuts in while you present */
+async function maybeCut() {
+  if (!S || S.phase !== 'present' || S.style !== 'Interrupts' || checking || thinking || S.cuts >= { 10: 2, 20: 3, 30: 5 }[S.len]) return;
+  const said = S.turns.filter(t => t.who === 'you').map(t => t.text).join(' ') + ' ' + mic.buf, n = words(said);
+  if (n - cutAt < 130) return;
+  checking = true; cutAt = n; const me = S;
+  try { const talk = S.turns.map(t => `${t.who === 'nora' ? 'Nora' : 'Candidate'}: ${t.text}`).join('\n') + '\nCandidate: ' + mic.buf;
+    const r = await ask(Prompts.interrupt(S, talk), {}, true);
+    if (r?.interrupt === true && r.say && S === me && S.phase === 'present' && mic.on) {
+      await mic.stop(); if (S !== me || S.phase !== 'present') return; const { text, ms } = mic.take(); addYou(text, ms); S.cuts++; S.turns.push({ who: 'nora', phase: 'present', text: String(r.say).slice(0, 600) }); saveDraft(); paint(); await speak(S.turns.at(-1).text); paint(); }
+  } catch (e) { if (['not_granted', 'sampling_disabled', 'no_claude'].includes(e.code)) toast(errText(e)); } finally { checking = false; }
+}
+
+/* Nora's next line */
+async function next() {
+  const me = S, late = S.used > S.len * 60000 * 1.1; let step;
+  if (S.phase === 'close') step = 'bye'; else if (S.q >= S.maxQ || (late && S.q > 1)) step = 'close'; else step = S.q === 0 ? 'first' : S.q + 1;
+  const ctl = thinking = { ctl: new AbortController() }; paint();
+  const msgs = [{ role: 'user', content: Prompts.persona(S) }, ...S.turns.map(t => ({ role: t.who === 'nora' ? 'assistant' : 'user', content: t.text })), { role: 'user', content: Prompts.turn(S, step) }];
+  try {
+    const say = (await ask(msgs, { signal: ctl.ctl.signal })).replace(/[*_#`]/g, '').trim();
+    if (S !== me) return;
+    if (step === 'close') S.phase = 'close'; else if (step !== 'bye') S.q++;
+    S.turns.push({ who: 'nora', phase: S.phase, text: say }); thinking = null; saveDraft(); paint(); await speak(say); 
+    if (S !== me) return; if (step === 'bye') finish(); else paint();
+  } catch (e) { if (S !== me || e.code === 'cancelled') return; thinking = { failed: true }; status('idle'); paint(); $('#live').textContent = errText(e); thinking = null; const a = $('#acts'); a.dataset.w = 'retry'; }
+}
+async function endCall() {
+  if (view !== 'call') return; thinking?.ctl?.abort(); thinking = null; stopSpeak(); await mic.stop(); const { text, ms } = mic.take(); addYou(text, ms);
+  const n = words(S.turns.filter(t => t.who === 'you').map(t => t.text).join(' '));
+  dlg.innerHTML = `<div class="form"><h2>${n < 60 ? 'Leave this interview?' : 'End and get your score?'}</h2><p>${n < 60 ? 'You haven’t said enough for Nora to score it fairly.' : 'Nora will switch to coach and go through how it went.'}</p><div class="row">${n < 60 ? '' : '<button class="btn sml" id="e-s">Get my score</button>'}<button class="btn alt sml" id="e-k">Keep going</button><button class="link" id="e-l">Leave without a score</button></div></div>`;
+  dlg.oncancel = null; dlg.showModal(); paint();
+  if ($('#e-s')) $('#e-s').onclick = () => { dlg.close(); finish(); }; $('#e-k').onclick = () => { dlg.close(); if (S.turns.at(-1).who === 'you' && S.phase !== 'present') next(); };
+  $('#e-l').onclick = () => { dlg.close(); clearInterval(clock); ls.set('draft', null); S = null; mic.ui = () => {}; go('practice'); };
+}
+
+/* ---------- scoring ---------- */
+const FILL = /\b(um+|uh+|erm*|you know|sort of|kind of|basically|actually|literally|i mean)\b/gi;
+function measure(turns) {
+  const you = turns.filter(t => t.who === 'you'), spoken = you.filter(t => t.ms > 3000), w = spoken.reduce((a, t) => a + words(t.text), 0), ms = spoken.reduce((a, t) => a + t.ms, 0);
+  const all = you.map(t => t.text).join(' '), ans = you.filter(t => t.phase === 'qa');
+  return { present: you.filter(t => t.phase === 'present').reduce((a, t) => a + (t.ms || 0), 0), wpm: ms > 20000 ? Math.round(w / ms * 60000) : null, fillers: (all.match(FILL) || []).length, words: words(all), answers: ans.length, avgAnswer: ans.length ? Math.round(ans.reduce((a, t) => a + words(t.text), 0) / ans.length) : null };
+}
+const statHtml = m => [[m.present ? mmss(m.present) : null, 'presenting'], [m.wpm, 'words a minute'], [m.fillers, 'filler words caught'], [m.avgAnswer, 'words per answer']].filter(x => x[0] != null).map(x => `<div><b>${x[0]}</b><span class="soft sm">${x[1]}</span></div>`).join('');
+const script = turns => turns.map(t => `${t.who === 'nora' ? 'Nora' : 'Candidate'}: ${t.text}`).join('\n');
+const norm = t => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+function clean(r, turns) {
+  const said = norm(turns.filter(t => t.who === 'you').map(t => t.text).join(' ')), q = s => { const n = norm(s); return n && said.includes(n) ? String(s).trim() : ''; }, str = (x, n = 900) => String(x ?? '').slice(0, n);
+  const scores = {}; let a = 0, b = 0;
+  for (const [k, , w] of RUBRIC) { const s = r?.scores?.[k], raw = s?.score == null ? null : +s.score, v = Number.isFinite(raw) ? Math.min(5, Math.max(1, Math.round(raw * 2) / 2)) : null; scores[k] = { score: v, why: str(s?.why, 400) }; if (v != null) { a += v * w; b += w; } }
+  if (!b || !Array.isArray(r.improvements) || !r.improvements.length) throw { code: 'invalid_json' };
+  return { overall: Math.round(a / b * 20), scores, hire: ['Strong yes', 'Yes', 'Not yet', 'No'].includes(r.hire) ? r.hire : 'Not yet', headline: str(r.headline, 300), progress: str(r.progress, 500), drill: str(r.drill, 700), spoken: str(r.spoken, 1900),
+    strengths: (r.strengths || []).slice(0, 3).map(x => ({ point: str(x.point, 400), quote: q(x.quote) })), improvements: r.improvements.slice(0, 3).map(x => ({ title: str(x.title, 160), what: str(x.what_happened), quote: q(x.quote), tip: str(x.try_this), say: str(x.say_it_like, 1500) })) };
+}
+async function finish() {
+  clearInterval(clock); stopSpeak(); thinking = null; view = 'scoring'; $('#bar').hidden = true; const me = S; saveDraft();
+  const m = measure(S.turns); mic.ui = () => {}; mic.heard = null;
+  app.innerHTML = `<div class="top" style="margin-top:4vh"><div id="seat"></div><div style="display:grid;gap:20px"><h1>Nora is writing up your feedback</h1><p class="soft" id="w" role="status">This usually takes a minute or two.</p><div class="load" aria-hidden="true"></div><div class="stats">${statHtml(m)}</div><div class="row" id="wa"></div></div></div>`;
+  seat('#seat', 'mini'); status('thinking', 'Coach');
+  const past = sessions().slice(-4).map(s => `${day(s.at)}, ${s.caseTitle}: ${s.report.overall}/100. ${RUBRIC.map(r => r[0] + ' ' + (s.report.scores[r[0]]?.score ?? 'n/a')).join(', ')}. Told to work on: ${s.report.improvements.map(i => i.title).join('; ')}. Drill: ${s.report.drill}`).join('\n');
+  try {
+    const raw = await ask(Prompts.report(S, script(S.turns), JSON.stringify(m), past), { modelTier: 'complex' }, true);
+    if (S !== me) return; const rep = clean(raw, S.turns), id = 's' + S.at, { caseText, jd, ...keep } = S;
+    await put(id, { kind: 'session', ...keep, used: Math.round(S.used), done: true, report: rep, stats: m, chat: [] });
+    ls.set('draft', null); S = null; fresh = id; go(id);
+  } catch (e) { if (S !== me) return; status('idle'); $('.load').remove(); $('#w').textContent = e.code === 'invalid_json' ? 'The write-up came back incomplete. Your interview is safe, so try again.' : errText(e) + ' Your interview is safe.';
+    $('#wa').innerHTML = '<button class="btn sml" id="w1">Try again</button><button class="link" id="w2">Back to practice</button>'; $('#w1').onclick = finish; $('#w2').onclick = () => { S = null; go('practice'); }; }
+}
+let fresh = null;
+
+/* ---------- report ---------- */
+let rid = null, coachBusy = false;
+function report(id) {
+  view = 'report'; rid = id; coachBusy = false; $('#bar').hidden = false;
+  const d = docs[id], r = d.report, all = sessions(), prev = all.filter(s => s.slot === d.slot && s.at < d.at).at(-1), diff = prev ? r.overall - prev.report.overall : null;
+  app.innerHTML = `<div class="rep"><section class="top"><div><div id="seat"></div><div class="row" style="margin-top:14px"><button class="btn sml" id="hear">Hear it from Nora</button></div></div>
+    <div style="display:grid;gap:16px"><p class="soft">${esc(d.caseTitle)}, ${day(d.at)}, ${esc(d.tone.toLowerCase())} interviewer</p><p class="big">${r.overall}<small>out of 100</small></p>
+    <h1 style="font-size:clamp(23px,2.7vw,30px);line-height:1.25">${esc(r.headline)}</h1><p><b>Would she hire you today?</b> ${esc(r.hire)}.${diff == null ? '' : ` ${diff > 0 ? `Up ${diff} points` : diff < 0 ? `Down ${-diff} points` : 'Level'} on your last run of this case study.`}</p>${r.progress ? `<p class="soft">${esc(r.progress)}</p>` : ''}<div class="stats">${statHtml(d.stats)}</div></div></section>
+  <section class="card"><h2 style="margin-bottom:22px">Fix these first</h2><div class="fix">${r.improvements.map(i => `<article><div><h3>${esc(i.title)}</h3><p style="margin-top:6px">${esc(i.what)}</p>${i.quote ? `<blockquote>“${esc(i.quote)}”</blockquote>` : ''}</div><div class="try"><b>Try this</b><p>${esc(i.tip)}</p>${i.say ? `<b style="margin-top:12px">Say it like this</b><p>${esc(i.say)}</p>` : ''}</div></article>`).join('')}</div></section>
+  <section class="card"><h2>How each area scored</h2><p class="soft sm" style="margin:6px 0 20px">Out of 5, where 3 meets the bar for the role.${prev ? ' The tick mark is your previous run.' : ''}</p><div class="bars">${RUBRIC.map(([k, l]) => { const s = r.scores[k], p = prev?.report.scores[k]?.score; return `<div class="bar"><span>${l}</span><div class="tr">${s.score != null ? `<i style="width:${s.score * 20}%"></i>` : ''}${p != null ? `<u style="left:${p * 20}%" title="Previous run: ${p}"></u>` : ''}</div><b>${s.score ?? '–'}</b><p>${s.score == null ? 'Didn’t come up. ' : ''}${esc(s.why)}</p></div>`; }).join('')}</div></section>
+  <section class="two"><div class="card"><h2>Keep doing</h2><ul class="plain">${r.strengths.map(s => `<li>${esc(s.point)}${s.quote ? `<blockquote>“${esc(s.quote)}”</blockquote>` : ''}</li>`).join('')}</ul></div><div class="card"><h2>Before next time</h2><p style="margin:14px 0 20px">${esc(r.drill)}</p><button class="btn sml" id="again">Practise again</button></div></section>
+  <section class="card"><h2>Talk it through with Nora</h2><p class="soft" style="margin:6px 0 14px">Ask why, push back, or rehearse an answer.</p><ul class="log" id="chat" aria-live="polite"></ul><p class="live" id="clive"></p><form class="say"><button type="button" class="mic btn alt" id="cm" aria-label="Talk to Nora" style="padding:0;flex:none;margin:0">${$('#mic svg').outerHTML}</button><textarea id="cq" aria-label="Message to Nora" placeholder="How do I answer the metrics question?"></textarea><button class="btn sml">Send</button></form></section>
+  <details class="card"><summary>Full transcript</summary><ul class="log">${d.turns.map(t => `<li><b>${t.who === 'nora' ? 'Nora' : 'You'}</b><p>${esc(t.text)}</p></li>`).join('')}</ul></details></div>`;
+  seat('#seat', 'mini'); status('idle'); mic.take();
+  const h = $('#hear'); h.onclick = async () => { if (face.live || stage.dataset.mode !== 'idle') return stopSpeak(); h.textContent = 'Stop'; await speak(r.spoken); if (h.isConnected) h.textContent = 'Hear it from Nora'; };
+  $('#again').onclick = () => { set.slot = d.slot; saveSet(); go('practice'); };
+  const draw = () => { const c = $('#chat'); if (c) c.innerHTML = (docs[id].chat || []).map(t => `<li><b>${t.who === 'nora' ? 'Nora' : 'You'}</b><p>${esc(t.text)}</p></li>`).join(''); }; draw();
+  mic.ui = () => { const m = $('#cm'); if (!m) return; m.classList.toggle('on', mic.on); m.disabled = !mic.can || coachBusy; $('#clive').textContent = mic.on ? (mic.buf + mic.part).trim() || 'Listening. Tap the mic when you’re done.' : coachBusy ? 'Nora is thinking…' : ''; if (mic.on) status('listening', 'Listening'); };
+  mic.ended = () => { const t = mic.take(); $('#cq').value = t.text; mic.ui(); }; mic.ui(); $('#cm').onclick = () => coachMic();
+  sendCoach = async text => { if (!text || coachBusy) return; stopSpeak(); coachBusy = true; const chat = [...(docs[id].chat || []), { who: 'you', text }]; docs[id] = { ...docs[id], chat }; draw(); status('thinking', 'Coach'); mic.ui();
+    const c = caseOf(d.slot);
+    try { const say = (await ask([{ role: 'user', content: Prompts.coach({ caseTitle: d.caseTitle, caseText: [c.notes, c.deck].filter(Boolean).join('\n') }, r, script(d.turns)) }, ...chat.map(t => ({ role: t.who === 'nora' ? 'assistant' : 'user', content: t.text }))])).replace(/[*_#`]/g, '').trim();
+      const { _local, ...doc } = docs[id]; await put(id, { ...doc, chat: [...chat, { who: 'nora', text: say }] }); coachBusy = false; if (rid !== id || view !== 'report') return; draw(); mic.ui(); status('idle'); await speak(say); }
+    catch (e) { coachBusy = false; docs[id] = { ...docs[id], chat: chat.slice(0, -1) }; if (rid !== id || view !== 'report') return; draw(); $('#cq').value = text; status('idle'); mic.ui(); toast(errText(e)); } };
+  $('.say').onsubmit = e => { e.preventDefault(); const t = $('#cq').value.trim(); $('#cq').value = ''; sendCoach(t); };
+  if (fresh === id) { fresh = null; h.click(); }
+}
+let sendCoach = () => {};
+async function coachMic() { if (coachBusy) return; if (!mic.on) return mic.start(); await mic.stop(); sendCoach(mic.take().text); }
+
+/* ---------- progress ---------- */
+let chartRO;
+function progress() {
+  view = 'progress'; $('#bar').hidden = false; document.body.append(stage); const all = sessions();
+  if (!all.length) { app.innerHTML = `<div style="max-width:560px;padding:8vh 0;display:grid;gap:18px;justify-items:start"><h1>Your first score goes here</h1><p class="soft">Finish one interview and you’ll see how each area moves from run to run.</p><a class="btn" style="display:grid;place-items:center;text-decoration:none" href="#practice">Set up an interview</a></div>`; return; }
+  const last = all.at(-1), first = all[0], best = Math.max(...all.map(s => s.report.overall)), n = all.length;
+  const areas = RUBRIC.map(([k, l]) => { const v = all.map(s => s.report.scores[k]?.score).filter(x => x != null); return { l, now: v.at(-1), then: v.length > 1 ? v[0] : null }; }), weak = areas.filter(a => a.now != null).sort((a, b) => a.now - b.now)[0], slots = ['c1', 'c2'].filter(s => all.some(x => x.slot === s));
+  const d = last.report.overall - first.report.overall;
+  app.innerHTML = `<div class="rep"><section style="display:grid;gap:20px"><h1>${n < 2 ? `You’re starting from ${last.report.overall}` : d > 0 ? `Up ${d} points since you started` : d < 0 ? `Down ${-d} points since you started` : 'Level with where you started'}</h1><div class="stats"><div><b>${last.report.overall}</b><span class="soft sm">latest score</span></div><div><b>${best}</b><span class="soft sm">best</span></div><div><b>${n}</b><span class="soft sm">interview${n > 1 ? 's' : ''}</span></div>${weak ? `<div><b>${esc(weak.l)}</b><span class="soft sm">weakest area right now</span></div>` : ''}</div></section>
+  <section class="card"><div class="row between" style="margin-bottom:20px"><h2>Overall score</h2><div class="key">${slots.length > 1 ? slots.map(s => `<span><i style="background:var(--s${s === 'c1' ? 1 : 2})"></i>${esc(caseName(s))}</span>`).join('') : ''}</div></div><div style="position:relative"><svg class="chart" role="img" aria-label="Overall score by interview. The same numbers are listed under All interviews."></svg><div class="tip" hidden></div></div></section>
+  <section class="card"><h2>By area</h2><p class="soft sm" style="margin:6px 0 20px">Latest score out of 5.${n > 1 ? ' The tick mark is where you started.' : ''}</p><div class="bars">${areas.map(a => `<div class="bar"><span>${a.l}</span><div class="tr">${a.now != null ? `<i style="width:${a.now * 20}%"></i>` : ''}${a.then != null ? `<u style="left:${a.then * 20}%"></u>` : ''}</div><b>${a.now ?? '–'}</b></div>`).join('')}</div></section>
+  <section class="card"><h2 style="margin-bottom:14px">All interviews</h2>${[...all].reverse().map(s => `<div class="sess"><b>${s.report.overall}</b><div><a href="#${s.id}" style="color:inherit;font-weight:600">${esc(s.caseTitle)}</a><p class="soft sm">${day(s.at)}, ${mmss(s.used)}, ${esc(s.tone.toLowerCase())}. Work on: ${esc(s.report.improvements[0].title)}</p></div><button class="link sm" data-del="${s.id}" aria-label="Delete ${esc(s.caseTitle)}, ${day(s.at)}">Delete</button></div>`).join('')}</section></div>`;
+  $$('[data-del]').forEach(b => b.onclick = async () => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Really delete?'; return; } await drop(b.dataset.del); progress(); });
+  const svg = $('svg.chart'), tip = $('.tip');
+  const draw = () => { const W = svg.clientWidth, H = 280, L = 34, R = 18, T = 14, B = 30; if (!W) return; const x = i => n < 2 ? W / 2 : L + 12 + i * (W - L - R - 24) / (n - 1), y = v => T + (100 - v) / 100 * (H - T - B), every = Math.ceil(n / Math.max(2, Math.floor(W / 80)));
+    svg.innerHTML = [0, 25, 50, 75, 100].map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join('') + slots.map(s => { const p = all.map((a, i) => [a, i]).filter(q => q[0].slot === s), c = `var(--s${s === 'c1' ? 1 : 2})`; return `<polyline fill="none" stroke="${c}" stroke-width="2" points="${p.map(q => x(q[1]) + ',' + y(q[0].report.overall)).join(' ')}"/>` + p.map(q => `<circle cx="${x(q[1])}" cy="${y(q[0].report.overall)}" r="5" fill="${c}" stroke="var(--card)" stroke-width="2"/>`).join(''); }).join('') + all.map((a, i) => i % every ? '' : `<text x="${x(i)}" y="${H - 6}" text-anchor="middle">${day(a.at)}</text>`).join('');
+    svg.onpointermove = e => { const px = e.clientX - svg.getBoundingClientRect().left; let i = 0; all.forEach((_, j) => { if (Math.abs(x(j) - px) < Math.abs(x(i) - px)) i = j; }); const a = all[i]; tip.textContent = `${a.report.overall}, ${a.caseTitle}, ${day(a.at)}`; tip.hidden = false; tip.style.left = Math.min(W - 180, Math.max(0, x(i) - 90)) + 'px'; tip.style.top = Math.max(0, y(a.report.overall) - 60) + 'px'; }; svg.onpointerleave = () => tip.hidden = true; };
+  chartRO?.disconnect(); chartRO = new ResizeObserver(draw); chartRO.observe(svg);
+}
+
+/* ---------- controls ---------- */
+const showModal = dlg.showModal.bind(dlg); let opener; dlg.showModal = () => { opener = document.activeElement; showModal(); }; dlg.onclose = () => { if (opener?.isConnected) opener.focus(); };
+$('#mic').onclick = toggleMic; $('#end').onclick = endCall;
+const setView = v => { set.view = v; saveSet(); $('#m-video').setAttribute('aria-pressed', v === 'video'); $('#m-voice').setAttribute('aria-pressed', v === 'voice'); if (view === 'call') stage.classList.toggle('voice', v === 'voice'); };
+$('#m-video').onclick = () => setView('video'); $('#m-voice').onclick = () => setView('voice'); setView(set.view);
+const menu = o => { $('#menu').hidden = !o; $('#more').setAttribute('aria-expanded', o); };
+$('#more').onclick = () => { fillVoices(); menu($('#menu').hidden); };
+$('#voice').value = set.voice; $('#rate').value = set.rate; $('#mute').checked = set.mute;
+$('#voice').onchange = e => { set[tts ? 'voice' : 'sys'] = e.target.value; saveSet(); }; $('#rate').onchange = e => { set.rate = e.target.value; saveSet(); tts?.setRate?.(+set.rate); };
+$('#mute').onchange = e => { set.mute = e.target.checked; saveSet(); if (set.mute) stopSpeak(); };
+addEventListener('pointerdown', e => { if (!$('#menu').hidden && !e.target.closest('#menu,#more')) menu(false); });
+addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !$('#menu').hidden) { e.preventDefault(); return menu(false); }
+  if (view !== 'call' || dlg.open || e.target.closest?.('input,textarea,select,summary') || e.repeat) return;
+  if (e.code === 'Space' && !e.target.closest?.('button:not(#mic)')) { e.preventDefault(); toggleMic(); }
+  if (e.key === 'ArrowRight') slide(1); if (e.key === 'ArrowLeft') slide(-1);
+});
+addEventListener('keyup', e => { if (view === 'call' && e.code === 'Space' && e.target.id === 'mic') e.preventDefault(); });
+
+/* ---------- boot ---------- */
+/* running on your own computer: server.mjs answers with your Claude Code login */
+async function localClaude() {
+  if (window.claude) return null;
+  try { if (!(await (await fetch('/api/info')).json()).ok) return null; } catch { return null; }
+  const b64 = b => new Promise(ok => { const f = new FileReader(); f.onload = () => ok(f.result.split(',')[1]); f.readAsDataURL(b); });
+  const fn = async (input, o = {}) => { let r; const images = await Promise.all([...(o.images || [])].map(b64));
+    try { r = await fetch('/api/ask', { method: 'POST', signal: o.signal, body: JSON.stringify({ input, images, tier: o.modelTier }) }); } catch { throw { code: o.signal?.aborted ? 'cancelled' : 'no_claude' }; }
+    const d = await r.json().catch(() => ({})); if (!r.ok) throw { code: d.code || 'upstream_error' }; return { text: d.text }; };
+  fn.json = async (i, o) => { const { text } = await fn(i, o); try { return JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); } catch { throw { code: 'invalid_json' }; } };
+  fn.limits = async () => ({ images: { maxCount: 6 } }); return fn;
+}
+sampleP = use('sample').then(async s => { sample = s || await localClaude(); imgLimit = (await sample?.limits?.().catch(() => null))?.images?.maxCount || 0; });
+use('tts').then(t => { tts = t; t?.setRate?.(+set.rate); });
+use('dictation').then(d => { dict = d; if (d) { wireDict(); mic.ui(); } });
+loadFace(); nav();
+openStore().then(() => { if (!col) return; if (view === 'progress' || (view === 'practice' && !dlg.open && !document.activeElement?.closest?.('.setup')) || view === 'report') { if (view !== 'report' && !mic.on) nav(); } });
+}

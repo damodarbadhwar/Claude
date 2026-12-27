@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Interview coach</title>
+<meta name="claude:search" content="Interview coach: a mock portfolio interview for UX designers. You present a case study out loud to an on-screen hiring manager who listens, asks follow-up questions, then switches to coach with a score, improvement areas and a progress chart. Looks like a video call with a talking portrait.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Poppins:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#app">Skip to content</a>
+<header id="bar">
+  <a class="brand" href="#practice"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M3 4h18v12H11l-5 5v-5H3z" fill="currentColor"/><path d="M8 10h8" stroke="var(--bg)" stroke-width="2"/></svg>Interview coach</a>
+  <nav aria-label="Sections"><a href="#practice">Practice</a><a href="#progress">Progress</a></nav>
+</header>
+<main id="app"></main>
+
+<div id="stage" class="stage">
+  <canvas id="face" aria-label="Nora Ellis, your interviewer"></canvas>
+  <div class="orb" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+  <span id="status" class="status" role="status"></span>
+  <div class="pill" id="pill">
+    <div class="seg" role="group" aria-label="View"><button id="m-video" aria-pressed="true">Video</button><button id="m-voice" aria-pressed="false">Voice</button></div>
+    <button id="mic" class="mic" aria-label="Start talking"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M9 21h6"/></svg></button>
+    <button id="more" class="ico" aria-label="Voice settings" aria-expanded="false"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+    <button id="end" class="end">End</button>
+  </div>
+  <div id="menu" class="menu" hidden>
+    <label for="voice">Nora's voice</label><select id="voice"><option value="airy">Airy</option><option value="buttery">Buttery</option><option value="glassy">Glassy</option><option value="rounded">Rounded</option></select>
+    <label for="rate">Pace</label><select id="rate"><option value="0.9">Slower</option><option value="1">Normal</option><option value="1.12">Brisk</option></select>
+    <label class="chk"><input type="checkbox" id="mute"> Text only, no voice</label>
+  </div>
+</div>
+
+<dialog id="dlg"></dialog>
+<div id="toast" role="alert" hidden></div>
+<script src="pdf.min.js"></script>
+<script src="avatar.js"></script>
+<script src="prompts.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
